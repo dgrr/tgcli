@@ -2390,6 +2390,26 @@ fn extract_chat_from_updates(updates: &tl::enums::Updates) -> Result<JoinChatRes
     }
 }
 
+/// Split a sender-supplied file name into a safe stem and extension.
+///
+/// Only the last path component is kept and control characters are dropped,
+/// so a name like `../.bashrc` cannot escape the output directory. Returns
+/// `None` when nothing usable is left.
+fn split_sender_filename(name: &str) -> Option<(String, String)> {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = base.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        return None;
+    }
+    match clean.rfind('.') {
+        Some(pos) if pos > 0 && pos + 1 < clean.len() => {
+            Some((clean[..pos].to_string(), clean[pos + 1..].to_string()))
+        }
+        _ => Some((clean.trim_matches('.').to_string(), "bin".to_string())),
+    }
+}
+
 /// Get filename and extension for media
 fn get_media_filename(media: &grammers_client::media::Media, msg_id: i64) -> (String, String) {
     use grammers_client::media::Media;
@@ -2398,11 +2418,8 @@ fn get_media_filename(media: &grammers_client::media::Media, msg_id: i64) -> (St
         Media::Photo(_) => (format!("photo_{}", msg_id), "jpg".to_string()),
         Media::Document(doc) => {
             // Try to get original filename
-            if let Some(name) = doc.name().filter(|n| !n.is_empty()) {
-                if let Some(pos) = name.rfind('.') {
-                    return (name[..pos].to_string(), name[pos + 1..].to_string());
-                }
-                return (name.to_string(), "bin".to_string());
+            if let Some(parts) = doc.name().and_then(split_sender_filename) {
+                return parts;
             }
 
             // Determine extension from mime type
@@ -2509,5 +2526,51 @@ fn format_size(bytes: u64) -> String {
         format!("{:.2} KB", bytes as f64 / KB as f64)
     } else {
         format!("{} B", bytes)
+    }
+}
+
+#[cfg(test)]
+mod filename_tests {
+    use super::split_sender_filename;
+
+    fn split(name: &str) -> Option<(String, String)> {
+        split_sender_filename(name)
+    }
+
+    #[test]
+    fn keeps_plain_names() {
+        assert_eq!(split("report.pdf"), Some(("report".into(), "pdf".into())));
+        assert_eq!(
+            split("archive.tar.gz"),
+            Some(("archive.tar".into(), "gz".into()))
+        );
+        assert_eq!(split("README"), Some(("README".into(), "bin".into())));
+    }
+
+    #[test]
+    fn strips_directories_and_traversal() {
+        assert_eq!(split("../.bashrc"), Some(("bashrc".into(), "bin".into())));
+        assert_eq!(split("/etc/passwd"), Some(("passwd".into(), "bin".into())));
+        assert_eq!(
+            split("..\\..\\evil.exe"),
+            Some(("evil".into(), "exe".into()))
+        );
+        assert_eq!(split("a/b/../c.txt"), Some(("c".into(), "txt".into())));
+    }
+
+    #[test]
+    fn rejects_empty_results() {
+        assert_eq!(split(""), None);
+        assert_eq!(split(".."), None);
+        assert_eq!(split("dir/"), None);
+        assert_eq!(split("\u{1b}\u{7}"), None);
+    }
+
+    #[test]
+    fn drops_control_characters() {
+        assert_eq!(
+            split("x\u{1b}[31m.txt"),
+            Some(("x[31m".into(), "txt".into()))
+        );
     }
 }
