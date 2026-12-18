@@ -5,6 +5,7 @@ use anyhow::Result;
 use clap::ValueEnum;
 use serde::Serialize;
 use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // Re-export markdown items for use in cmd modules (legacy support)
 #[allow(unused_imports)]
@@ -18,6 +19,27 @@ pub use markdown::{
 // Re-export serializers for convenient access
 #[allow(unused_imports)]
 pub use serializers::{to_markdown, to_markdown_with_title, to_text, to_text_with_title};
+
+/// Pretty-print JSON for people at a terminal; compact lines for agents and pipes.
+static PRETTY_JSON: AtomicBool = AtomicBool::new(true);
+
+/// Progress lines only make sense for a person watching a terminal.
+pub fn stderr_is_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
+}
+
+pub fn set_pretty_json(pretty: bool) {
+    PRETTY_JSON.store(pretty, Ordering::Relaxed);
+}
+
+fn to_json<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
+    if PRETTY_JSON.load(Ordering::Relaxed) {
+        serde_json::to_string_pretty(value)
+    } else {
+        serde_json::to_string(value)
+    }
+}
 
 /// Output mode for CLI commands
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -72,7 +94,7 @@ impl OutputMode {
                 }
             }
             OutputMode::Json => {
-                let json = serde_json::to_string_pretty(data)?;
+                let json = to_json(data)?;
                 println!("{}", json);
             }
         }
@@ -96,7 +118,7 @@ impl OutputMode {
                 }
             }
             OutputMode::Json => {
-                let json = serde_json::to_string_pretty(data)?;
+                let json = to_json(data)?;
                 println!("{}", json);
             }
         }
@@ -110,7 +132,7 @@ impl OutputMode {
             OutputMode::None => {}
             OutputMode::Text | OutputMode::Markdown => println!("{}", data),
             OutputMode::Json => {
-                if let Ok(json) = serde_json::to_string_pretty(data) {
+                if let Ok(json) = to_json(data) {
                     println!("{}", json);
                 }
             }
@@ -134,7 +156,7 @@ impl OutputMode {
                 }
             }
             OutputMode::Json => {
-                let json = serde_json::to_string_pretty(data)?;
+                let json = to_json(data)?;
                 eprintln!("{}", json);
             }
         }
@@ -144,7 +166,7 @@ impl OutputMode {
 
 /// Write JSON to stdout.
 pub fn write_json<T: Serialize>(value: &T) -> Result<()> {
-    let json = serde_json::to_string_pretty(value)?;
+    let json = to_json(value)?;
     println!("{}", json);
     Ok(())
 }
@@ -160,7 +182,7 @@ pub fn write_error_json(err: &anyhow::Error) -> Result<()> {
     let json = serde_json::json!({
         "error": format!("{:#}", err),
     });
-    eprintln!("{}", serde_json::to_string_pretty(&json)?);
+    eprintln!("{}", to_json(&json)?);
     Ok(())
 }
 

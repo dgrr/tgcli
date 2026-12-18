@@ -11,7 +11,7 @@ anything that sends or changes something.
 
 ## Before you start
 
-1. Check the session: `tgcli auth status --json`. Any command that needs
+1. Check the session: `tgcli auth status`. Any command that needs
    Telegram exits with code 3 when the session is not logged in.
 2. If `"authenticated": false`, log in with the steps below. Ask the user for
    each value; never guess or reuse one.
@@ -21,10 +21,10 @@ anything that sends or changes something.
 ## Logging in
 
 ```bash
-tgcli auth start --phone +34600000000 --json   # {"status":"code_sent",...}
-tgcli auth code 12345 --json                   # {"status":"logged_in",...}
-                                               # or {"status":"password_required","hint":"..."}
-printf '%s\n' "$PASSWORD" | tgcli auth password --json   # only when 2FA is on
+tgcli auth start --phone +34600000000   # {"status":"code_sent",...}
+tgcli auth code 12345                   # {"status":"logged_in",...}
+                                        # or {"status":"password_required","hint":"..."}
+printf '%s\n' "$PASSWORD" | tgcli auth password   # only when 2FA is on
 ```
 
 - Ask the user for their phone number, then for the code Telegram sends to
@@ -41,11 +41,15 @@ printf '%s\n' "$PASSWORD" | tgcli auth password --json   # only when 2FA is on
   sending, replying, forwarding, editing, deleting, reacting, joining or
   leaving chats, banning, blocking, `wipe`, `clear`. Show them the exact text
   and recipient first.
-- Use `--json` when you need IDs or fields. Use `--output markdown` when you
-  only need to read text; it is shorter.
-- Errors go to stderr. With `--json` they are one line:
-  `{"error":"...","exit_code":1}`. Exit codes: 0 ok, 1 error, 2 bad arguments
-  (plain-text usage message), 3 not authenticated.
+- Output is compact JSON when stdout is not a terminal, which is how agents
+  run commands. If you ever get plain text (some harnesses use a terminal),
+  add `--json`. Use `--output markdown` to read long message history; it is
+  shorter than JSON.
+- Errors go to stderr as one JSON line: `{"error":"...","exit_code":1}`.
+  Exit codes: 0 ok, 1 error, 2 bad arguments (plain-text usage message),
+  3 not authenticated.
+- No command waits for input: there are no progress bars or prompts.
+  `clear` and `wipe` need `--yes`.
 
 ## Naming chats and people
 
@@ -58,34 +62,34 @@ printf '%s\n' "$PASSWORD" | tgcli auth password --json   # only when 2FA is on
 
 Names are looked up in the local database. If a name matches several chats,
 the error lists their IDs; pick one and pass it. If nothing matches, run
-`tgcli sync` or find the chat with `tgcli chats list --query <text> --json`.
+`tgcli sync` or find the chat with `tgcli chats list --query <text>`.
 
 ## Reading
 
 ```bash
 tgcli chats list --limit 20 --output markdown        # recent chats
-tgcli chats list --query alpha --json                # filter local chats by name
-tgcli chats show --chat @alice --json                # one chat
+tgcli chats list --query alpha                # filter local chats by name
+tgcli chats show --chat @alice                # one chat
 tgcli messages list --chat @alice --limit 30 --output markdown
 tgcli messages list --chat "Project Alpha" --since yesterday --output markdown
 tgcli messages list --today --ignore-channels --output markdown   # all chats, today
 tgcli messages search "invoice" --output markdown    # local search
-tgcli messages search "invoice" --chat @alice --from @bob --json
-tgcli messages search "invoice" --global --json      # Telegram server search
-tgcli messages show --chat @alice --id 4567 --json
+tgcli messages search "invoice" --chat @alice --from @bob
+tgcli messages search "invoice" --global      # Telegram server search
+tgcli messages show --chat @alice --id 4567
 tgcli messages context --chat @alice --id 4567 --before 5 --after 5 --output markdown
 tgcli messages fetch --chat @alice --limit 200       # backfill older history
-tgcli topics list --chat "Dev Forum" --json          # forum topics
+tgcli topics list --chat "Dev Forum"          # forum topics
 tgcli topics messages --chat "Dev Forum" --topic 42 --output markdown
-tgcli contacts list --json
-tgcli contacts search --query alice --json
-tgcli users show --user @alice --json
-tgcli chats members --chat "Project Alpha" --json
-tgcli chats search "rust" --json                     # find public chats on Telegram
-tgcli drafts list --json
-tgcli folders list --json
-tgcli stickers list --json
-tgcli profile show --json
+tgcli contacts list
+tgcli contacts search --query alice
+tgcli users show --user @alice
+tgcli chats members --chat "Project Alpha"
+tgcli chats search "rust"                     # find public chats on Telegram
+tgcli drafts list
+tgcli folders list
+tgcli stickers list
+tgcli profile show
 ```
 
 Time flags (`--since`, `--until`, `--after`, `--before` on `messages list`)
@@ -114,7 +118,7 @@ tgcli polls create --chat "Team" --question "Lunch?" --option Pizza --option Sus
 tgcli polls vote --chat "Team" --id 890 --option 0
 ```
 
-`send --json` prints the new message ID: `{"sent":true,"to":123,"id":4568}`.
+`send` prints the new message ID: `{"sent":true,"to":123,"id":4568}`.
 
 ## Managing chats
 
@@ -140,7 +144,7 @@ tgcli drafts clear --chat @alice
 ```bash
 tgcli sync                       # incremental sync of chats and recent messages
 tgcli sync --quiet               # one summary line on stderr
-tgcli sync --json                # summary as JSON
+tgcli sync                # summary as JSON
 tgcli sync chats                 # chat list only
 tgcli sync msgs --chat @alice    # messages for chats already in the database
 tgcli sync --download-media      # also save media under <store>/media
@@ -167,7 +171,7 @@ export TGCLI_OUTPUT=json              # default output format
 ## Maintenance
 
 ```bash
-tgcli auth status --json
+tgcli auth status
 tgcli auth logout                # then `auth start` to log in as someone else
 tgcli clear --yes                # empty the local database, keep the login
 tgcli wipe --yes                 # delete tgcli.db, keep the login
@@ -176,6 +180,3 @@ tgcli skill show                 # print this guide
 tgcli completions zsh
 tgcli version
 ```
-
-`clear` and `wipe` refuse to run without `--yes` when there is no terminal or
-output is JSON.

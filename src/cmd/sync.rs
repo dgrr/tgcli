@@ -110,7 +110,7 @@ fn build_sync_options(common: &CommonSyncArgs) -> crate::app::sync::SyncOptions 
         download_media: common.download_media,
         ignore_chat_ids: common.ignore_chat_ids.clone(),
         ignore_channels: common.ignore_channels,
-        show_progress: !common.no_progress,
+        show_progress: !common.no_progress && crate::out::stderr_is_terminal(),
         incremental: true, // Always incremental
         messages_per_chat: common.messages_per_chat,
         concurrency: common.concurrency,

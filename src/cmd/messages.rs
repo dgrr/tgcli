@@ -259,7 +259,13 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
             let app = App::new(cli).await?;
 
             let fetched = app
-                .backfill_messages_with_progress(*chat, *topic, oldest_id, *limit, !*no_progress)
+                .backfill_messages_with_progress(
+                    *chat,
+                    *topic,
+                    oldest_id,
+                    *limit,
+                    !*no_progress && out::stderr_is_terminal(),
+                )
                 .await?;
 
             if cli.output.is_json() {

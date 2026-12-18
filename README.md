@@ -90,7 +90,7 @@ tgcli sync --stream
 What makes it easier to drive from scripts and agents:
 
 - `--chat`, `--to`, `--user`, `--from` and `--ignore` take an ID, an `@username` or an exact chat name from the local database.
-- `--json` is short for `--output json`. `TGCLI_STORE` and `TGCLI_OUTPUT` set the defaults.
+- Output is compact JSON when stdout is not a terminal (how agents run commands), with no progress lines. A terminal gets text; `--output text|markdown|json` or `TGCLI_OUTPUT` picks one. `--json` is short for `--output json`, and `TGCLI_STORE` sets the store.
 - With JSON output, errors are one JSON line on stderr. Exit codes: 1 error, 2 bad arguments, 3 not logged in.
 - `send --message -` reads the message from stdin.
 - Login works in steps, one command each: `tgcli auth start --phone <PHONE>`, `tgcli auth code <CODE>`, then `tgcli auth password` with the 2FA password on stdin. Plain `tgcli auth` still asks interactively, and fails at once without a terminal.

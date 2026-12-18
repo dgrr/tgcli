@@ -220,7 +220,7 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
                 download_media: false,
                 ignore_chat_ids: ignore_ids,
                 ignore_channels: ignore_chans,
-                show_progress: !quiet,
+                show_progress: !quiet && crate::out::stderr_is_terminal(),
                 incremental: true,
                 messages_per_chat: 50,
                 concurrency: 4,
