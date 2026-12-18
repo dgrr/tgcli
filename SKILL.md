@@ -13,7 +13,7 @@ anything that sends or changes something.
 
 1. Check the session: `tgcli auth status`. Any command that needs
    Telegram exits with code 3 when the session is not logged in.
-2. If `"authenticated": false`, log in with the steps below. Ask the user for
+2. If it says you are not authenticated, log in with the steps below. Ask the user for
    each value; never guess or reuse one.
 3. Pull recent data: `tgcli sync --quiet`. Reads (`chats list`,
    `messages list`, `messages search`) only see what was synced.
@@ -21,9 +21,8 @@ anything that sends or changes something.
 ## Logging in
 
 ```bash
-tgcli auth start --phone +34600000000   # {"status":"code_sent",...}
-tgcli auth code 12345                   # {"status":"logged_in",...}
-                                        # or {"status":"password_required","hint":"..."}
+tgcli auth start --phone +34600000000   # "Login code sent ..."
+tgcli auth code 12345                   # "Logged in as ..." or "Two-factor password required (hint: ...)"
 printf '%s\n' "$PASSWORD" | tgcli auth password   # only when 2FA is on
 ```
 
@@ -41,15 +40,13 @@ printf '%s\n' "$PASSWORD" | tgcli auth password   # only when 2FA is on
   sending, replying, forwarding, editing, deleting, reacting, joining or
   leaving chats, banning, blocking, `wipe`, `clear`. Show them the exact text
   and recipient first.
-- Output is compact JSON when stdout is not a terminal, which is how agents
-  run commands. If you ever get plain text (some harnesses use a terminal),
-  add `--json`. Use `--output markdown` to read long message history; it is
-  shorter than JSON.
-- Errors go to stderr as one JSON line: `{"error":"...","exit_code":1}`.
-  Exit codes: 0 ok, 1 error, 2 bad arguments (plain-text usage message),
-  3 not authenticated.
-- No command waits for input: there are no progress bars or prompts.
-  `clear` and `wipe` need `--yes`.
+- Output is text by default. Add `--output markdown` when reading chats and
+  messages; it is the easiest format to read. Use `--json` only when you must
+  pick exact fields out of the result.
+- Errors go to stderr as `Error: ...` (one JSON line with `--json`).
+  Exit codes: 0 ok, 1 error, 2 bad arguments, 3 not authenticated.
+- No command waits for input when there is no terminal: no progress lines,
+  no prompts. `clear` and `wipe` need `--yes`.
 
 ## Naming chats and people
 
@@ -118,7 +115,7 @@ tgcli polls create --chat "Team" --question "Lunch?" --option Pizza --option Sus
 tgcli polls vote --chat "Team" --id 890 --option 0
 ```
 
-`send` prints the new message ID: `{"sent":true,"to":123,"id":4568}`.
+`send` prints where it sent; with `--json` you get the new message ID.
 
 ## Managing chats
 

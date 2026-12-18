@@ -70,19 +70,9 @@ fn exit_code(err: &anyhow::Error) -> i32 {
     }
 }
 
-/// Agents run tgcli with stdout piped, so that is when JSON becomes the default.
 fn stdout_is_terminal() -> bool {
     use std::io::IsTerminal;
     std::io::stdout().is_terminal()
-}
-
-/// Whether the output format was chosen by flag or env var (before parsing).
-fn output_chosen(args: &[std::ffi::OsString]) -> bool {
-    std::env::var_os("TGCLI_OUTPUT").is_some()
-        || args
-            .iter()
-            .filter_map(|a| a.to_str())
-            .any(|a| a == "--json" || a == "--output" || a.starts_with("--output="))
 }
 
 /// Whether errors should be JSON, decided before argv is parsed.
@@ -93,19 +83,6 @@ fn wants_json(args: &[std::ffi::OsString]) -> bool {
             .windows(2)
             .any(|w| w[0] == "--output" && w[1] == "json")
         || args.iter().any(|a| a == "--json" || a == "--output=json")
-        || (!output_chosen(args) && !stdout_is_terminal())
-}
-
-/// Whether `--output` was given (flag or env) on this command or any subcommand.
-fn output_set_explicitly(matches: &clap::ArgMatches) -> bool {
-    use clap::parser::ValueSource;
-    let here = matches!(
-        matches.value_source("output"),
-        Some(ValueSource::CommandLine | ValueSource::EnvVariable)
-    );
-    here || matches
-        .subcommand()
-        .is_some_and(|(_, sub)| output_set_explicitly(sub))
 }
 
 fn report_error(err: &anyhow::Error, json: bool) -> ! {
@@ -131,12 +108,10 @@ async fn main() {
     };
     let matches = help::command().get_matches_from(args);
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    // Agent mode: with stdout piped and no format chosen, print compact JSON.
-    let agent_default = !stdout_is_terminal() && !output_set_explicitly(&matches);
-    if cli.json || agent_default {
-        cli.json = true;
+    if cli.json {
         cli.output = out::OutputMode::Json;
     }
+    // JSON is pretty at a terminal, one line per document in pipes.
     out::set_pretty_json(stdout_is_terminal());
 
     // Set up global shutdown handler
@@ -159,24 +134,5 @@ async fn main() {
             std::process::exit(0);
         }
         report_error(&e, json_output);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn explicit(args: &[&str]) -> bool {
-        let matches = help::command().get_matches_from(args);
-        output_set_explicitly(&matches)
-    }
-
-    #[test]
-    fn detects_a_chosen_output_format() {
-        std::env::remove_var("TGCLI_OUTPUT");
-        assert!(!explicit(&["tgcli", "auth", "status"]));
-        assert!(explicit(&["tgcli", "--output", "text", "auth", "status"]));
-        assert!(explicit(&["tgcli", "auth", "status", "--output=markdown"]));
-        assert!(explicit(&["tgcli", "sync", "--output", "text"]));
     }
 }
