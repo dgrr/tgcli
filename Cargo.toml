@@ -19,7 +19,7 @@ grammers-client = { version = "0.12", features = ["fs", "markdown", "html"] }
 grammers-session = "0.12"
 grammers-tl-types = "0.12"
 grammers-mtsender = "0.12"
-turso = "0.7"
+turso = { version = "0.8", default-features = false, features = ["mimalloc"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 tokio = { version = "1", features = ["full"] }
