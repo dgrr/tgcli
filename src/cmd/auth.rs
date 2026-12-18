@@ -79,7 +79,7 @@ async fn interactive_auth(cli: &Cli, phone: Option<&str>) -> Result<()> {
 
     // Request login code
     let token = client
-        .request_login_code(&phone, tg::API_HASH)
+        .request_login_code(&phone, &tg::ApiCredentials::from_env()?.hash)
         .await
         .with_context(|| format!("Failed to request login code for {}", phone))?;
     eprintln!("Login code sent via Telegram.");
@@ -164,14 +164,15 @@ async fn status(cli: &Cli) -> Result<()> {
                 println!("Session exists but not authenticated. Log in with `tgcli auth start --phone <PHONE>` (or `tgcli auth` in a terminal).");
             }
         }
-        Err(_) => {
+        Err(e) => {
             if cli.output.is_json() {
                 out::write_json(&serde_json::json!({
                     "authenticated": false,
-                    "error": "Failed to connect",
+                    "error": format!("Failed to connect: {:#}", e),
                 }))?;
             } else {
-                println!("Session exists but failed to connect. Try `tgcli auth`.");
+                println!("Session exists but failed to connect: {:#}", e);
+                println!("This is often a network problem, not a lost login. Run `tgcli auth` only if the error says so.");
             }
         }
     }
