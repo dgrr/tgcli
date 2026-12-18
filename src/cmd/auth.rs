@@ -20,6 +20,19 @@ pub struct AuthArgs {
 pub enum AuthCommand {
     /// Check authentication status
     Status,
+    /// Step 1 of a non-interactive login: send a login code to this phone
+    Start {
+        /// Phone number in international format, e.g. +34600000000
+        #[arg(long)]
+        phone: String,
+    },
+    /// Step 2: sign in with the code Telegram sent
+    Code {
+        /// The login code
+        code: String,
+    },
+    /// Step 3, only for accounts with 2FA: read the password from stdin and finish
+    Password,
     /// Remove session / logout
     Logout,
 }
@@ -27,6 +40,9 @@ pub enum AuthCommand {
 pub async fn run(cli: &Cli, args: &AuthArgs) -> Result<()> {
     match &args.cmd {
         Some(AuthCommand::Status) => status(cli).await,
+        Some(AuthCommand::Start { phone }) => super::login::start(cli, phone).await,
+        Some(AuthCommand::Code { code }) => super::login::code(cli, code).await,
+        Some(AuthCommand::Password) => super::login::password(cli).await,
         Some(AuthCommand::Logout) => logout(cli).await,
         None => interactive_auth(cli, args.phone.as_deref()).await,
     }
@@ -36,8 +52,9 @@ async fn interactive_auth(cli: &Cli, phone: Option<&str>) -> Result<()> {
     use std::io::IsTerminal;
     if !io::stdin().is_terminal() {
         anyhow::bail!(
-            "`tgcli auth` needs an interactive terminal to read the login code. \
-             Ask the user to run it themselves, then check with `tgcli auth status`."
+            "`tgcli auth` needs an interactive terminal. Without one, log in in steps: \
+             `tgcli auth start --phone <PHONE>`, then `tgcli auth code <CODE>`, \
+             then `tgcli auth password` (password on stdin) if 2FA is on."
         );
     }
     let app = App::new_unauthed(cli).await?;

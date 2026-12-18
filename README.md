@@ -93,7 +93,8 @@ What makes it easier to drive from scripts and agents:
 - `--json` is short for `--output json`. `TGCLI_STORE` and `TGCLI_OUTPUT` set the defaults.
 - With JSON output, errors are one JSON line on stderr. Exit codes: 1 error, 2 bad arguments, 3 not logged in.
 - `send --message -` reads the message from stdin.
-- `tgcli auth` fails at once without a terminal, and `clear`/`wipe` need `--yes` when there is no terminal.
+- Login works in steps, one command each: `tgcli auth start --phone <PHONE>`, `tgcli auth code <CODE>`, then `tgcli auth password` with the 2FA password on stdin. Plain `tgcli auth` still asks interactively, and fails at once without a terminal.
+- `clear`/`wipe` need `--yes` when there is no terminal.
 
 ## Daemon (Optional)
 

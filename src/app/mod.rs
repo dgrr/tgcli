@@ -16,7 +16,10 @@ pub struct NotAuthenticated;
 
 impl std::fmt::Display for NotAuthenticated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Not authenticated. Ask the user to run `tgcli auth` in a terminal.")
+        f.write_str(
+            "Not authenticated. Log in with `tgcli auth` in a terminal, or in steps: \
+             `tgcli auth start --phone <PHONE>`, `tgcli auth code <CODE>`, `tgcli auth password`.",
+        )
     }
 }
 
@@ -39,8 +42,7 @@ impl App {
     }
     pub async fn new(cli: &Cli) -> Result<Self> {
         let store_dir = cli.store_dir();
-        std::fs::create_dir_all(&store_dir)
-            .with_context(|| format!("Failed to create store directory '{}'", store_dir))?;
+        create_private_dir(&store_dir)?;
 
         let session_path = format!("{}/session.db", store_dir);
         // SqliteSession::open creates the file if it doesn't exist
@@ -69,8 +71,7 @@ impl App {
     /// Create App without requiring authorization (for auth command).
     pub async fn new_unauthed(cli: &Cli) -> Result<Self> {
         let store_dir = cli.store_dir();
-        std::fs::create_dir_all(&store_dir)
-            .with_context(|| format!("Failed to create store directory '{}'", store_dir))?;
+        create_private_dir(&store_dir)?;
 
         let session_path = format!("{}/session.db", store_dir);
 
@@ -211,4 +212,18 @@ impl App {
 
         Ok(count)
     }
+}
+
+/// Create the store directory and make it private (0700 on Unix): it holds
+/// `session.db`, whose auth key gives full access to the account.
+fn create_private_dir(dir: &str) -> Result<()> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("Failed to create store directory '{}'", dir))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("Failed to make store directory '{}' private", dir))?;
+    }
+    Ok(())
 }

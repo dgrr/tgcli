@@ -11,13 +11,29 @@ anything that sends or changes something.
 
 ## Before you start
 
-1. Check the session: `tgcli auth status --json`.
-2. If `"authenticated": false`, stop and ask the user to run `tgcli auth` in
-   their own terminal. It needs a phone number, a login code and maybe a 2FA
-   password, so you cannot run it for them. Any command that needs Telegram
-   exits with code 3 when the session is not logged in.
+1. Check the session: `tgcli auth status --json`. Any command that needs
+   Telegram exits with code 3 when the session is not logged in.
+2. If `"authenticated": false`, log in with the steps below. Ask the user for
+   each value; never guess or reuse one.
 3. Pull recent data: `tgcli sync --quiet`. Reads (`chats list`,
    `messages list`, `messages search`) only see what was synced.
+
+## Logging in
+
+```bash
+tgcli auth start --phone +34600000000 --json   # {"status":"code_sent",...}
+tgcli auth code 12345 --json                   # {"status":"logged_in",...}
+                                               # or {"status":"password_required","hint":"..."}
+printf '%s\n' "$PASSWORD" | tgcli auth password --json   # only when 2FA is on
+```
+
+- Ask the user for their phone number, then for the code Telegram sends to
+  their Telegram app. A wrong code can be retried with `auth code`.
+- For 2FA, ask the user for the password and pass it on stdin only, never as
+  an argument. Do not store, log or repeat it. Show them the hint if useful.
+- If the code expired, start again with `auth start`. A pending login is kept
+  in `<store>/login.json` until it finishes.
+- A user at a terminal can instead run `tgcli auth`, which asks for all of it.
 
 ## Rules
 
@@ -152,7 +168,7 @@ export TGCLI_OUTPUT=json              # default output format
 
 ```bash
 tgcli auth status --json
-tgcli auth logout
+tgcli auth logout                # then `auth start` to log in as someone else
 tgcli clear --yes                # empty the local database, keep the login
 tgcli wipe --yes                 # delete tgcli.db, keep the login
 tgcli skill install              # install this guide for detected coding agents

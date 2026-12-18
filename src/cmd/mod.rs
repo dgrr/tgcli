@@ -8,6 +8,7 @@ pub mod daemon_service;
 pub mod drafts;
 pub mod export;
 pub mod folders;
+pub mod login;
 pub mod messages;
 pub mod polls;
 pub mod profile;
