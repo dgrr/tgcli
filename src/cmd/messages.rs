@@ -1,3 +1,4 @@
+use crate::app::buttons::{ButtonInfo, ClickOutcome, ClickParams, ClickTarget};
 use crate::app::App;
 use crate::out;
 use crate::store::{self, Store};
@@ -238,6 +239,48 @@ pub enum MessagesCommand {
         msg_id: i64,
         /// Output path (default: current directory with auto-detected filename)
         #[arg(long, short)]
+        dest: Option<String>,
+    },
+    /// Show the newest messages live from Telegram, without syncing
+    Latest {
+        /// Chat ID, @username or exact name
+        #[arg(long)]
+        chat: i64,
+        /// Number of messages to fetch
+        #[arg(long, default_value = "10")]
+        limit: usize,
+    },
+    /// List a message's inline buttons
+    Buttons {
+        /// Chat ID, @username or exact name
+        #[arg(long)]
+        chat: i64,
+        /// Message ID
+        #[arg(long = "id", visible_alias = "message")]
+        msg_id: i64,
+    },
+    /// Press an inline button on a bot message
+    Click {
+        /// Chat ID, @username or exact name
+        #[arg(long)]
+        chat: i64,
+        /// Message ID holding the buttons
+        #[arg(long = "id", visible_alias = "message")]
+        msg_id: i64,
+        /// Button index (0-based, from `messages buttons`)
+        #[arg(long, required_unless_present = "data", conflicts_with = "data")]
+        button: Option<usize>,
+        /// Raw callback data as URL-safe base64, instead of --button
+        #[arg(long, allow_hyphen_values = true)]
+        data: Option<String>,
+        /// Wait up to N seconds for the bot's reply
+        #[arg(long, value_name = "SECS")]
+        wait: Option<u64>,
+        /// Download media from the bot's reply (waits 30s unless --wait is set)
+        #[arg(long)]
+        download: bool,
+        /// Output path or directory for --download
+        #[arg(long, short, requires = "download")]
         dest: Option<String>,
     },
 }
@@ -607,8 +650,135 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
                 println!("Size: {} bytes", result.size);
             }
         }
+        MessagesCommand::Latest { chat, limit } => {
+            let app = App::new(cli).await?;
+            let msgs = app.latest_messages(*chat, *limit).await?;
+
+            if cli.output.is_json() {
+                out::write_json(&serde_json::json!({
+                    "chat_id": chat,
+                    "messages": msgs,
+                }))?;
+            } else if cli.output.is_markdown() {
+                cli.output
+                    .write_titled(&msgs, &format!("Latest Messages in {}", chat))?;
+            } else if msgs.is_empty() {
+                println!("No messages in chat {}", chat);
+            } else {
+                cli.output.write(&msgs)?;
+            }
+        }
+        MessagesCommand::Buttons { chat, msg_id } => {
+            let app = App::new(cli).await?;
+            let buttons = app.message_buttons(*chat, *msg_id).await?;
+
+            if cli.output.is_json() {
+                out::write_json(&serde_json::json!({
+                    "chat_id": chat,
+                    "message_id": msg_id,
+                    "buttons": buttons,
+                }))?;
+            } else if cli.output.is_markdown() {
+                cli.output
+                    .write_titled(&buttons, &format!("Buttons on Message {}", msg_id))?;
+            } else if buttons.is_empty() {
+                println!("No inline buttons on message {} in chat {}", msg_id, chat);
+            } else {
+                print_buttons(&buttons);
+            }
+        }
+        MessagesCommand::Click {
+            chat,
+            msg_id,
+            button,
+            data,
+            wait,
+            download,
+            dest,
+        } => {
+            let target = match (button, data) {
+                (_, Some(d)) => ClickTarget::Data(d),
+                (Some(i), None) => ClickTarget::Index(*i),
+                (None, None) => anyhow::bail!("Pass --button <index> or --data <base64>"),
+            };
+            let app = App::new(cli).await?;
+            let outcome = app
+                .click_button(ClickParams {
+                    chat_id: *chat,
+                    msg_id: *msg_id,
+                    target,
+                    wait: *wait,
+                    download: *download,
+                    dest: dest.as_deref(),
+                })
+                .await?;
+
+            if cli.output.is_json() {
+                out::write_json(&outcome)?;
+            } else {
+                print_click(&outcome, *download || wait.is_some());
+            }
+        }
     }
     Ok(())
+}
+
+/// Text table for `messages buttons`. Callback buttons show the base64
+/// payload for `click --data`, with the decoded text when printable.
+fn print_buttons(buttons: &[ButtonInfo]) {
+    println!("{:<4} {:<13} {:<32} DATA / URL", "IDX", "KIND", "TEXT");
+    for b in buttons {
+        let extra = match (&b.url, &b.data, &b.data_text) {
+            (Some(u), _, _) => u.clone(),
+            (None, Some(d), Some(t)) => format!("{d}  ({t})"),
+            (None, Some(d), None) => d.clone(),
+            (None, None, Some(t)) => t.clone(),
+            (None, None, None) => String::new(),
+        };
+        println!(
+            "{:<4} {:<13} {:<32} {}",
+            b.index,
+            b.kind.as_str(),
+            out::truncate(&b.text, 30),
+            extra
+        );
+    }
+}
+
+fn print_click(outcome: &ClickOutcome, waited: bool) {
+    println!(
+        "Pressed button on message {} in chat {}",
+        outcome.message_id, outcome.chat_id
+    );
+    if !outcome.answered {
+        println!("The bot did not answer in time; the press was still delivered.");
+    }
+    if let Some(m) = &outcome.message {
+        let label = if outcome.alert {
+            "Bot alert"
+        } else {
+            "Bot answer"
+        };
+        println!("{}: {}", label, m);
+    }
+    if let Some(u) = &outcome.url {
+        println!("URL: {}", u);
+    }
+    for m in &outcome.new_messages {
+        let media = if m.media { " [media]" } else { "" };
+        println!(
+            "New message {}{}: {}",
+            m.id,
+            media,
+            out::truncate(&m.text.replace('\n', " "), 120)
+        );
+    }
+    for p in &outcome.downloaded {
+        println!("Downloaded: {}", p);
+    }
+    if waited && outcome.new_messages.is_empty() {
+        println!("No reply from the bot within the wait window.");
+    }
 }
 
 fn parse_time(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {

@@ -38,7 +38,7 @@ printf '%s\n' "$PASSWORD" | tgcli auth password   # only when 2FA is on
 
 - Ask the user before anything that others can see or that cannot be undone:
   sending, replying, forwarding, editing, deleting, reacting, joining or
-  leaving chats, banning, blocking, `wipe`, `clear`. Show them the exact text
+  leaving chats, banning, blocking, pressing bot buttons, `wipe`, `clear`. Show them the exact text
   and recipient first.
 - Output is text by default. Add `--output markdown` when reading chats and
   messages; it is the easiest format to read. Use `--json` only when you must
@@ -116,6 +116,24 @@ tgcli polls vote --chat "Team" --id 890 --option 0
 ```
 
 `send` prints where it sent; with `--json` you get the new message ID.
+
+## Bots and inline buttons
+
+These read and press buttons over the network, so they need no sync.
+
+```bash
+tgcli messages latest --chat @somebot --limit 5     # newest messages, live
+tgcli messages buttons --chat @somebot --id 4567    # index, kind, data or URL
+tgcli messages click --chat @somebot --id 4567 --button 0
+tgcli messages click --chat @somebot --id 4567 --data <base64>   # raw callback data
+tgcli messages click --chat @somebot --id 4567 --button 2 --wait 20   # print the reply
+tgcli messages click --chat @somebot --id 4567 --button 2 --download --dest ./downloads
+```
+
+`click` presses callback buttons only; for url buttons, `buttons` shows the
+link. With `--wait` or `--download` it waits for the bot's next message and
+lists it under `new_messages`. A bot that answers late is not an error: the
+press still arrived (`"answered": false`).
 
 ## Managing chats
 

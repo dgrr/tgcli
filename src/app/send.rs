@@ -845,7 +845,7 @@ impl App {
 
     /// Resolve a chat ID to a PeerRef we can use for API calls.
     /// Iterates dialogs to find the matching peer.
-    async fn resolve_peer_ref(&self, chat_id: i64) -> Result<PeerRef> {
+    pub(crate) async fn resolve_peer_ref(&self, chat_id: i64) -> Result<PeerRef> {
         let mut dialogs = self.tg.client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await? {
             let peer = dialog.peer();
@@ -2118,18 +2118,10 @@ impl App {
 
         let peer_ref = self.resolve_peer_ref(chat_id).await?;
 
-        // Fetch the specific message
-        let mut message_iter = self.tg.client.iter_messages(peer_ref);
-        message_iter = message_iter.offset_id(msg_id as i32 + 1).limit(1);
-
-        let msg = message_iter
-            .next()
+        let msg = self
+            .fetch_message(peer_ref, msg_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Message {} not found in chat {}", msg_id, chat_id))?;
-
-        if msg.id() != msg_id as i32 {
-            anyhow::bail!("Message {} not found in chat {}", msg_id, chat_id);
-        }
 
         let media = msg
             .media()

@@ -57,13 +57,14 @@ const MESSAGES: Groups = &[
     (
         "Read",
         &[
-            "list", "search", "show", "context", "fetch", "export", "download",
+            "list", "search", "show", "context", "fetch", "export", "download", "latest",
         ],
     ),
     (
         "Change",
         &["edit", "forward", "react", "pin", "unpin", "delete"],
     ),
+    ("Bots", &["buttons", "click"]),
 ];
 
 /// Grouped pages: the command path (empty = root) and its groups.

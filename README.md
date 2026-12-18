@@ -66,6 +66,32 @@ tgcli messages download --chat @alice --id <msg_id>
 
 tgcli logs in through a shared, built-in Telegram app. For anything long running, create your own at https://my.telegram.org and set `TGCLI_API_ID` and `TGCLI_API_HASH` (both, before `tgcli auth`).
 
+## Bots and Inline Buttons
+
+Drive bots that reply with inline keyboards, such as search bots that send a
+file when you tap a result. These commands talk to Telegram directly, so they
+work without a prior `sync`.
+
+```bash
+# Newest messages straight from Telegram (skips the local database)
+tgcli messages latest --chat @somebot --limit 10
+
+# List a message's inline buttons (index, kind, callback data or URL)
+tgcli messages buttons --chat @somebot --id <msg_id>
+
+# Press a callback button by index, or by raw callback data (URL-safe base64)
+tgcli messages click --chat @somebot --id <msg_id> --button <index>
+tgcli messages click --chat @somebot --id <msg_id> --data <base64>
+
+# Press, then wait for the bot's reply and download its file
+tgcli messages click --chat @somebot --id <msg_id> --button <index> \
+    --download --wait 45 --dest ./downloads
+```
+
+Bots that take a while may not answer the button press in time
+(`BOT_RESPONSE_TIMEOUT`). tgcli treats the press as delivered and still waits
+for the reply when `--wait` or `--download` is set.
+
 ## Sync Behavior
 
 - **First run**: Fetches all chats + last 50 messages per chat (configurable with `--messages-per-chat`)
@@ -139,7 +165,7 @@ src/
     auth.rs        Phone → code → 2FA
     sync.rs        Incremental/full sync
     chats.rs       List/search/create/join/leave/archive/pin/mute
-    messages.rs    List/search/send/edit/delete/forward/download
+    messages.rs    List/search/send/edit/delete/forward/download/buttons
     send.rs        Send text/files/voice/video
     contacts.rs    List/search contacts
     read.rs        Mark as read
