@@ -192,6 +192,53 @@ struct FetchedMessage {
     media_path: Option<String>,
     reply_to_id: Option<i64>,
     topic_id: Option<i32>,
+    /// Sender captured with the message so `contacts` can be filled without
+    /// an extra API call. `None` when the sender is not a user.
+    sender_contact: Option<SenderContact>,
+}
+
+/// A message sender, taken from the `Peer` that comes with every message.
+struct SenderContact {
+    user_id: i64,
+    username: Option<String>,
+    first_name: String,
+    last_name: String,
+    phone: String,
+}
+
+impl App {
+    /// Upsert a message sender into `contacts`. Failures are logged, not fatal.
+    async fn store_sender_contact(&self, c: &SenderContact) -> Result<()> {
+        if let Err(e) = self
+            .get_store()
+            .await?
+            .upsert_contact(
+                c.user_id,
+                c.username.as_deref(),
+                &c.first_name,
+                &c.last_name,
+                &c.phone,
+            )
+            .await
+        {
+            log::warn!("Failed to upsert sender contact {}: {}", c.user_id, e);
+        }
+        Ok(())
+    }
+}
+
+/// Extract a [`SenderContact`] from a message's sender peer, if it is a user.
+fn sender_contact_from_peer(sender: Option<&Peer>) -> Option<SenderContact> {
+    match sender {
+        Some(Peer::User(u)) => Some(SenderContact {
+            user_id: u.id().bare_id_unchecked(),
+            username: u.username().map(|s| s.to_string()),
+            first_name: u.first_name().unwrap_or("").to_string(),
+            last_name: u.last_name().unwrap_or("").to_string(),
+            phone: u.phone().unwrap_or("").to_string(),
+        }),
+        _ => None,
+    }
 }
 
 /// Output representation of a synced message (used for Text/Json/Stream modes)
@@ -877,10 +924,12 @@ impl App {
                                     latest_ts = Some(msg_ts);
                                 }
 
-                                let sender_id = msg
-                                    .sender()
+                                let sender = msg.sender();
+                                let sender_id = sender
+                                    .as_ref()
                                     .map(|s| s.id().bare_id_unchecked())
                                     .unwrap_or(0);
+                                let sender_contact = sender_contact_from_peer(sender);
                                 let from_me = msg.outgoing();
                                 let text = msg.text().to_string();
                                 let reply_to_id = msg.reply_to_message_id().map(|id| id as i64);
@@ -917,6 +966,7 @@ impl App {
                                     media_path,
                                     reply_to_id,
                                     topic_id,
+                                    sender_contact,
                                 };
 
                                 // Stream output immediately (before collecting all results)
@@ -1037,6 +1087,9 @@ impl App {
                         topic_id: msg.topic_id,
                     })
                     .await?;
+                if let Some(c) = &msg.sender_contact {
+                    self.store_sender_contact(c).await?;
+                }
                 messages_stored += 1;
             }
 
@@ -1335,8 +1388,9 @@ impl App {
                     latest_ts = Some(msg_ts);
                 }
 
-                let sender_id = msg
-                    .sender()
+                let sender = msg.sender();
+                let sender_id = sender
+                    .as_ref()
                     .map(|s| s.id().bare_id_unchecked())
                     .unwrap_or(0);
                 let from_me = msg.outgoing();
@@ -1380,6 +1434,9 @@ impl App {
                         topic_id,
                     })
                     .await?;
+                if let Some(c) = sender_contact_from_peer(sender) {
+                    self.store_sender_contact(&c).await?;
+                }
                 messages_stored += 1;
 
                 // Show progress periodically
@@ -1664,8 +1721,9 @@ impl App {
                         latest_ts = Some(msg_ts);
                     }
 
-                    let sender_id = msg
-                        .sender()
+                    let sender = msg.sender();
+                    let sender_id = sender
+                        .as_ref()
                         .map(|s| s.id().bare_id_unchecked())
                         .unwrap_or(0);
                     let from_me = msg.outgoing();
@@ -1706,6 +1764,9 @@ impl App {
                             topic_id,
                         })
                         .await?;
+                    if let Some(c) = sender_contact_from_peer(sender) {
+                        self.store_sender_contact(&c).await?;
+                    }
                     messages_stored += 1;
 
                     // Show progress periodically

@@ -344,6 +344,25 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
                                     messages_stored.fetch_add(1, Ordering::Relaxed);
                                 }
 
+                                // Store the sender in contacts so names resolve. The
+                                // sender already came with the update.
+                                if let Some(Peer::User(user)) = msg.sender() {
+                                    if let Err(e) = app
+                                        .get_store()
+                                        .await?
+                                        .upsert_contact(
+                                            user.id().bare_id_unchecked(),
+                                            user.username(),
+                                            user.first_name().unwrap_or(""),
+                                            user.last_name().unwrap_or(""),
+                                            user.phone().unwrap_or(""),
+                                        )
+                                        .await
+                                    {
+                                        log::warn!("Failed to upsert sender contact: {}", e);
+                                    }
+                                }
+
                                 // Update chat metadata
                                 let chat_name = chat_name_from_peer(&peer);
                                 let username = username_from_peer(&peer);

@@ -413,6 +413,22 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
                     role: format_role(&participant.role),
                 };
                 members.push(member);
+                // Persist each participant into contacts so message senders in
+                // this chat resolve to names (covers silent members too).
+                if let Err(e) = app
+                    .get_store()
+                    .await?
+                    .upsert_contact(
+                        user.id().bare_id_unchecked(),
+                        user.username(),
+                        user.first_name().unwrap_or(""),
+                        user.last_name().unwrap_or(""),
+                        user.phone().unwrap_or(""),
+                    )
+                    .await
+                {
+                    log::warn!("Failed to upsert member contact: {}", e);
+                }
                 count += 1;
 
                 // Check limit (0 = unlimited)
