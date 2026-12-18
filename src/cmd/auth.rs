@@ -146,7 +146,7 @@ async fn status(cli: &Cli) -> Result<()> {
                 "authenticated": false,
             }))?;
         } else {
-            println!("Not authenticated. Run `tgcli auth`.");
+            println!("Not authenticated. Log in with `tgcli auth start --phone <PHONE>` (or `tgcli auth` in a terminal).");
         }
         return Ok(());
     }
@@ -161,7 +161,7 @@ async fn status(cli: &Cli) -> Result<()> {
             } else if authed {
                 println!("Authenticated.");
             } else {
-                println!("Session exists but not authenticated. Run `tgcli auth`.");
+                println!("Session exists but not authenticated. Log in with `tgcli auth start --phone <PHONE>` (or `tgcli auth` in a terminal).");
             }
         }
         Err(_) => {

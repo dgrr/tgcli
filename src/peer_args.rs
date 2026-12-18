@@ -110,7 +110,7 @@ fn pick(flag: &str, value: &str, matches: Vec<PeerMatch>) -> Result<i64> {
         [one] => Ok(one.id),
         [] => bail!(
             "{flag} {value:?}: no chat or contact with that username or name in the local store. \
-             Run `tgcli sync`, or find the ID with `tgcli chats list --query <text> --json`."
+             Run `tgcli sync`, or find the ID with `tgcli chats list --query <text>`."
         ),
         many => {
             let list: Vec<String> = many
