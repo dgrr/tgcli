@@ -64,6 +64,15 @@ pub struct Message {
     pub snippet: String,
 }
 
+/// A chat or contact matched by username or name.
+#[derive(Debug, Clone, Serialize)]
+pub struct PeerMatch {
+    pub id: i64,
+    pub kind: String,
+    pub name: String,
+    pub username: Option<String>,
+}
+
 pub struct ListMessagesParams {
     pub chat_id: Option<i64>,
     pub topic_id: Option<i32>,
@@ -626,6 +635,57 @@ impl Store {
         )
         .await?;
         Ok(())
+    }
+
+    /// Find chats and contacts whose username (with or without `@`) or full
+    /// name equals `query`, ignoring case. Used to turn names into peer IDs.
+    pub async fn find_peers(&self, query: &str) -> Result<Vec<PeerMatch>> {
+        let q = query.trim();
+        let by_username = q.starts_with('@');
+        let needle = q.trim_start_matches('@').to_lowercase();
+        let conn = self.get_conn().await?;
+        let mut matches: Vec<PeerMatch> = Vec::new();
+
+        let chat_sql = if by_username {
+            "SELECT id, kind, name, username FROM chats WHERE lower(username) = ?1"
+        } else {
+            "SELECT id, kind, name, username FROM chats
+             WHERE lower(username) = ?1 OR lower(name) = ?1"
+        };
+        let mut rows = conn.query(chat_sql, [needle.as_str()]).await?;
+        while let Some(row) = rows.next().await? {
+            matches.push(PeerMatch {
+                id: row.get::<i64>(0)?,
+                kind: row.get::<String>(1)?,
+                name: row.get::<String>(2)?,
+                username: row.get::<Option<String>>(3)?,
+            });
+        }
+
+        let contact_sql = if by_username {
+            "SELECT user_id, first_name, last_name, username FROM contacts
+             WHERE lower(username) = ?1"
+        } else {
+            "SELECT user_id, first_name, last_name, username FROM contacts
+             WHERE lower(username) = ?1
+                OR lower(trim(first_name || ' ' || last_name)) = ?1"
+        };
+        let mut rows = conn.query(contact_sql, [needle.as_str()]).await?;
+        while let Some(row) = rows.next().await? {
+            let id = row.get::<i64>(0)?;
+            if matches.iter().any(|m| m.id == id) {
+                continue;
+            }
+            let first = row.get::<String>(1)?;
+            let last = row.get::<String>(2)?;
+            matches.push(PeerMatch {
+                id,
+                kind: "user".to_string(),
+                name: format!("{first} {last}").trim().to_string(),
+                username: row.get::<Option<String>>(3)?,
+            });
+        }
+        Ok(matches)
     }
 
     pub async fn search_contacts(&self, query: &str, limit: i64) -> Result<Vec<Contact>> {

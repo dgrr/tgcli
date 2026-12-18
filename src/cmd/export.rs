@@ -15,7 +15,7 @@ pub enum ExportFormat {
 
 #[derive(Args, Debug, Clone)]
 pub struct ExportArgs {
-    /// Chat ID to export
+    /// Chat ID to export; also takes @username or exact name
     #[arg(long)]
     pub chat: i64,
 

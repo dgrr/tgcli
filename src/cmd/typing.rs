@@ -6,7 +6,7 @@ use clap::Args;
 
 #[derive(Args, Debug, Clone)]
 pub struct TypingArgs {
-    /// Chat ID
+    /// Chat ID, @username or exact name
     #[arg(long)]
     pub chat: i64,
 

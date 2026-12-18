@@ -16,7 +16,7 @@ pub struct ClearArgs {
     pub contacts: bool,
 
     /// Skip confirmation prompt
-    #[arg(long, short = 'y')]
+    #[arg(long, short = 'y', visible_alias = "yes")]
     pub confirm: bool,
 }
 
@@ -45,7 +45,11 @@ pub async fn run(cli: &Cli, args: &ClearArgs) -> Result<()> {
     }
 
     // Show what will be deleted
-    if !cli.output.is_json() && !args.confirm {
+    if !args.confirm {
+        use std::io::IsTerminal;
+        if cli.output.is_json() || !io::stdin().is_terminal() {
+            anyhow::bail!("Refusing to clear the local database without confirmation. Pass --yes.");
+        }
         println!("This will delete:");
         if clear_chats {
             println!("  - {} messages", counts.messages);

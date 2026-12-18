@@ -8,6 +8,10 @@ use std::io::{self, Write};
 
 #[derive(Args, Debug, Clone)]
 pub struct AuthArgs {
+    /// Phone number in international format (skips the phone prompt)
+    #[arg(long)]
+    pub phone: Option<String>,
+
     #[command(subcommand)]
     pub cmd: Option<AuthCommand>,
 }
@@ -24,22 +28,33 @@ pub async fn run(cli: &Cli, args: &AuthArgs) -> Result<()> {
     match &args.cmd {
         Some(AuthCommand::Status) => status(cli).await,
         Some(AuthCommand::Logout) => logout(cli).await,
-        None => interactive_auth(cli).await,
+        None => interactive_auth(cli, args.phone.as_deref()).await,
     }
 }
 
-async fn interactive_auth(cli: &Cli) -> Result<()> {
+async fn interactive_auth(cli: &Cli, phone: Option<&str>) -> Result<()> {
+    use std::io::IsTerminal;
+    if !io::stdin().is_terminal() {
+        anyhow::bail!(
+            "`tgcli auth` needs an interactive terminal to read the login code. \
+             Ask the user to run it themselves, then check with `tgcli auth status`."
+        );
+    }
     let app = App::new_unauthed(cli).await?;
     let client = &app.tg.client;
 
     eprintln!("Starting Telegram authentication…");
 
-    // Get phone number
-    eprint!("Phone number (international format, e.g. +34612345678): ");
-    io::stderr().flush()?;
-    let mut phone = String::new();
-    io::stdin().read_line(&mut phone)?;
-    let phone = phone.trim().to_string();
+    let phone = match phone {
+        Some(p) => p.trim().to_string(),
+        None => {
+            eprint!("Phone number (international format, e.g. +34612345678): ");
+            io::stderr().flush()?;
+            let mut phone = String::new();
+            io::stdin().read_line(&mut phone)?;
+            phone.trim().to_string()
+        }
+    };
 
     if phone.is_empty() {
         anyhow::bail!("Phone number is required");

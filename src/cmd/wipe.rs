@@ -33,7 +33,11 @@ pub async fn run(cli: &Cli, args: &WipeArgs) -> Result<()> {
     let db_size = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
 
     // Show what will be deleted and confirm
-    if !cli.output.is_json() && !args.yes {
+    if !args.yes {
+        use std::io::IsTerminal;
+        if cli.output.is_json() || !io::stdin().is_terminal() {
+            anyhow::bail!("Refusing to wipe tgcli.db without confirmation. Pass --yes.");
+        }
         println!("This will delete tgcli.db ({}).", format_size(db_size));
         println!("Session and media will be preserved.");
         println!();

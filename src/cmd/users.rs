@@ -13,20 +13,20 @@ use serde::Serialize;
 pub enum UsersCommand {
     /// Show user info
     Show {
-        /// User ID
-        #[arg(long)]
+        /// User ID (as --user it also takes an @username or exact name)
+        #[arg(long, visible_alias = "user")]
         id: i64,
     },
     /// Block a user
     Block {
-        /// User ID
-        #[arg(long)]
+        /// User ID (as --user it also takes an @username or exact name)
+        #[arg(long, visible_alias = "user")]
         id: i64,
     },
     /// Unblock a user
     Unblock {
-        /// User ID
-        #[arg(long)]
+        /// User ID (as --user it also takes an @username or exact name)
+        #[arg(long, visible_alias = "user")]
         id: i64,
     },
 }

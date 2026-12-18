@@ -17,7 +17,7 @@ pub enum DraftsCommand {
     },
     /// Clear draft for a specific chat
     Clear {
-        /// Chat ID to clear draft from
+        /// Chat ID to clear draft from; also takes @username or exact name
         #[arg(long)]
         chat: i64,
     },

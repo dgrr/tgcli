@@ -10,6 +10,18 @@ use grammers_session::updates::UpdatesLike;
 use grammers_tl_types as tl;
 use tokio::sync::mpsc;
 
+/// The session has no logged-in account. Maps to exit code 3.
+#[derive(Debug)]
+pub struct NotAuthenticated;
+
+impl std::fmt::Display for NotAuthenticated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Not authenticated. Ask the user to run `tgcli auth` in a terminal.")
+    }
+}
+
+impl std::error::Error for NotAuthenticated {}
+
 pub struct App {
     pub tg: TgClient,
     pub store_dir: String,
@@ -42,7 +54,7 @@ impl App {
             .await
             .context("Failed to check authorization status")?
         {
-            anyhow::bail!("Session expired or not authenticated. Run `tgcli auth` first.");
+            return Err(NotAuthenticated.into());
         }
 
         Ok(App {

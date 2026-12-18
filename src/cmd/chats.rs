@@ -31,8 +31,8 @@ pub enum ChatsCommand {
     },
     /// Show a single chat
     Show {
-        /// Chat ID
-        #[arg(long)]
+        /// Chat ID (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat")]
         id: i64,
     },
     /// Delete a chat from local database
@@ -48,8 +48,8 @@ pub enum ChatsCommand {
     },
     /// List members of a group or channel
     Members {
-        /// Chat ID (group or channel)
-        #[arg(long)]
+        /// Chat ID (group or channel) (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat")]
         id: i64,
         /// Limit results (0 = all)
         #[arg(long, default_value = "100")]
@@ -57,20 +57,20 @@ pub enum ChatsCommand {
     },
     /// Archive chats (move to Archive folder)
     Archive {
-        /// Chat ID(s) to archive (can be specified multiple times)
-        #[arg(long, action = ArgAction::Append)]
+        /// Chat ID(s) to archive (can be specified multiple times) (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat", action = ArgAction::Append)]
         id: Vec<i64>,
     },
     /// Unarchive chats (move out of Archive folder)
     Unarchive {
-        /// Chat ID(s) to unarchive (can be specified multiple times)
-        #[arg(long, action = ArgAction::Append)]
+        /// Chat ID(s) to unarchive (can be specified multiple times) (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat", action = ArgAction::Append)]
         id: Vec<i64>,
     },
     /// Pin chats
     Pin {
-        /// Chat ID(s) to pin (can be specified multiple times)
-        #[arg(long, action = ArgAction::Append)]
+        /// Chat ID(s) to pin (can be specified multiple times) (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat", action = ArgAction::Append)]
         id: Vec<i64>,
         /// Folder ID (0 = main chat list, 1 = archive, etc.)
         #[arg(long, default_value = "0")]
@@ -78,8 +78,8 @@ pub enum ChatsCommand {
     },
     /// Unpin chats
     Unpin {
-        /// Chat ID(s) to unpin (can be specified multiple times)
-        #[arg(long, action = ArgAction::Append)]
+        /// Chat ID(s) to unpin (can be specified multiple times) (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat", action = ArgAction::Append)]
         id: Vec<i64>,
         /// Folder ID (0 = main chat list, 1 = archive, etc.)
         #[arg(long, default_value = "0")]
@@ -87,10 +87,10 @@ pub enum ChatsCommand {
     },
     /// Ban a user from a group/channel
     Ban {
-        /// Chat ID (group or channel)
+        /// Chat ID (group or channel); also takes @username or exact name
         #[arg(long)]
         chat: i64,
-        /// User ID to ban
+        /// User ID to ban; also takes @username or exact name
         #[arg(long)]
         user: i64,
         /// Duration of ban (e.g., "1d", "1h", "forever") - default: forever
@@ -99,28 +99,28 @@ pub enum ChatsCommand {
     },
     /// Kick a user from a group/channel (they can rejoin)
     Kick {
-        /// Chat ID (group or channel)
+        /// Chat ID (group or channel); also takes @username or exact name
         #[arg(long)]
         chat: i64,
-        /// User ID to kick
+        /// User ID to kick; also takes @username or exact name
         #[arg(long)]
         user: i64,
     },
     /// Unban a user from a group/channel
     Unban {
-        /// Chat ID (group or channel)
+        /// Chat ID (group or channel); also takes @username or exact name
         #[arg(long)]
         chat: i64,
-        /// User ID to unban
+        /// User ID to unban; also takes @username or exact name
         #[arg(long)]
         user: i64,
     },
     /// Promote a user to admin in a group/channel
     Promote {
-        /// Chat ID (group or channel)
+        /// Chat ID (group or channel); also takes @username or exact name
         #[arg(long)]
         chat: i64,
-        /// User ID to promote
+        /// User ID to promote; also takes @username or exact name
         #[arg(long)]
         user: i64,
         /// Admin title (e.g., "Moderator")
@@ -129,10 +129,10 @@ pub enum ChatsCommand {
     },
     /// Demote an admin to regular user
     Demote {
-        /// Chat ID (group or channel)
+        /// Chat ID (group or channel); also takes @username or exact name
         #[arg(long)]
         chat: i64,
-        /// User ID to demote
+        /// User ID to demote; also takes @username or exact name
         #[arg(long)]
         user: i64,
     },
@@ -167,14 +167,14 @@ pub enum ChatsCommand {
     },
     /// Leave a group or channel
     Leave {
-        /// Chat ID to leave
-        #[arg(long)]
+        /// Chat ID to leave (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat")]
         id: i64,
     },
     /// Get or create invite links for a chat
     InviteLink {
-        /// Chat ID
-        #[arg(long)]
+        /// Chat ID (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat")]
         id: i64,
         /// Create a new invite link (instead of getting existing)
         #[arg(long)]
@@ -188,8 +188,8 @@ pub enum ChatsCommand {
     },
     /// Mute notifications for a chat
     Mute {
-        /// Chat ID to mute
-        #[arg(long)]
+        /// Chat ID to mute (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat")]
         id: i64,
         /// Mute duration (e.g., "1h", "8h", "1d", "forever")
         #[arg(long, default_value = "forever")]
@@ -197,8 +197,8 @@ pub enum ChatsCommand {
     },
     /// Unmute notifications for a chat
     Unmute {
-        /// Chat ID to unmute
-        #[arg(long)]
+        /// Chat ID to unmute (as --chat it also takes an @username or exact name)
+        #[arg(long, visible_alias = "chat")]
         id: i64,
     },
 }

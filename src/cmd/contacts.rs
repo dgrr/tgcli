@@ -23,8 +23,8 @@ pub enum ContactsCommand {
     },
     /// Show a contact
     Show {
-        /// User ID
-        #[arg(long)]
+        /// User ID (as --user it also takes an @username or exact name)
+        #[arg(long, visible_alias = "user")]
         id: i64,
     },
 }

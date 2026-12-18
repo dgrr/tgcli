@@ -2,6 +2,7 @@ mod app;
 mod cmd;
 mod error;
 mod out;
+mod peer_args;
 mod shutdown;
 mod store;
 mod tg;
@@ -9,41 +10,96 @@ mod tg;
 use clap::Parser;
 
 #[derive(Parser, Debug, Clone)]
-#[command(name = "tgcli", version, about = "Telegram CLI (pure Rust, no TDLib)")]
+#[command(
+    name = "tgcli",
+    version,
+    about = "Telegram CLI (pure Rust, no TDLib)",
+    after_help = "Peer flags (--chat, --to, --user, --from, --ignore) take a numeric ID, an @username \
+                  or an exact chat name from the local store.\n\
+                  Agents: run `tgcli skill show` for a usage guide, `tgcli skill install` to install it."
+)]
 pub struct Cli {
-    /// Store directory (default: ~/.tgcli)
-    #[arg(long, global = true, default_value = "~/.tgcli")]
+    /// Store directory
+    #[arg(long, global = true, env = "TGCLI_STORE", default_value = DEFAULT_STORE)]
     pub store: String,
 
-    /// Output mode: text (default), json, or none
-    #[arg(long, global = true, value_enum, default_value = "text")]
+    /// Output format
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "TGCLI_OUTPUT",
+        default_value = "text"
+    )]
     pub output: out::OutputMode,
+
+    /// Shorthand for --output json
+    #[arg(long, global = true, conflicts_with = "output")]
+    pub json: bool,
 
     #[command(subcommand)]
     pub command: cmd::Command,
 }
 
+pub const DEFAULT_STORE: &str = "~/.tgcli";
+
 impl Cli {
     pub fn store_dir(&self) -> String {
-        let s = &self.store;
-        if s.starts_with("~/") {
-            if let Some(home) = dirs_home() {
-                return format!("{}{}", home, &s[1..]);
-            }
-        }
-        s.clone()
+        expand_home(&self.store)
     }
 }
 
-fn dirs_home() -> Option<String> {
-    std::env::var("HOME").ok()
+/// Expand a leading `~/` to the home directory.
+pub fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => path.to_string(),
+    }
+}
+
+/// Exit code for an error: 3 when the session is not authenticated, else 1.
+fn exit_code(err: &anyhow::Error) -> i32 {
+    if err.downcast_ref::<app::NotAuthenticated>().is_some() {
+        3
+    } else {
+        1
+    }
+}
+
+fn wants_json(args: &[std::ffi::OsString]) -> bool {
+    let env_json = std::env::var("TGCLI_OUTPUT").is_ok_and(|v| v == "json");
+    env_json
+        || args
+            .windows(2)
+            .any(|w| w[0] == "--output" && w[1] == "json")
+        || args.iter().any(|a| a == "--json" || a == "--output=json")
+}
+
+fn report_error(err: &anyhow::Error, json: bool) -> ! {
+    let code = exit_code(err);
+    if json {
+        let body = serde_json::json!({ "error": format!("{err:#}"), "exit_code": code });
+        eprintln!("{body}");
+    } else {
+        eprintln!("Error: {err:#}");
+    }
+    std::process::exit(code);
 }
 
 #[tokio::main]
 async fn main() {
     env_logger::init();
 
-    let cli = Cli::parse();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let json_errors = wants_json(&args);
+    let args = match peer_args::resolve(args).await {
+        Ok(args) => args,
+        Err(e) => report_error(&e, json_errors),
+    };
+    let mut cli = Cli::parse_from(args);
+    if cli.json {
+        cli.output = out::OutputMode::Json;
+    }
 
     // Set up global shutdown handler
     let shutdown = shutdown::ShutdownController::new();
@@ -58,13 +114,12 @@ async fn main() {
         }
     });
 
+    let json_output = cli.output.is_json();
     if let Err(e) = cmd::run(cli).await {
         // Don't report error if we're shutting down gracefully
         if shutdown.is_triggered() {
             std::process::exit(0);
         }
-        let msg = format!("{e:#}");
-        eprintln!("Error: {msg}");
-        std::process::exit(1);
+        report_error(&e, json_output);
     }
 }

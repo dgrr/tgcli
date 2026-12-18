@@ -10,7 +10,7 @@ use clap::Subcommand;
 pub enum TopicsCommand {
     /// List topics in a forum group
     List {
-        /// Chat ID (must be a forum group)
+        /// Chat ID (must be a forum group); also takes @username or exact name
         #[arg(long)]
         chat: i64,
         /// Sync topics from Telegram before listing
@@ -19,7 +19,7 @@ pub enum TopicsCommand {
     },
     /// Show messages from a specific topic
     Messages {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Topic ID

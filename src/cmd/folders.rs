@@ -39,7 +39,7 @@ pub enum FoldersCommand {
     },
     /// Add a chat to a folder
     Add {
-        /// Chat ID to add
+        /// Chat ID to add; also takes @username or exact name
         #[arg(long)]
         chat: i64,
         /// Folder ID
@@ -48,7 +48,7 @@ pub enum FoldersCommand {
     },
     /// Remove a chat from a folder
     Remove {
-        /// Chat ID to remove
+        /// Chat ID to remove; also takes @username or exact name
         #[arg(long)]
         chat: i64,
         /// Folder ID

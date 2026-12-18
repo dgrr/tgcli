@@ -72,7 +72,7 @@ pub enum SyncCommand {
         #[command(flatten)]
         common: CommonSyncArgs,
 
-        /// Sync only this specific chat (by chat ID)
+        /// Sync only this specific chat (by chat ID); also takes @username or exact name
         #[arg(long, value_name = "CHAT_ID")]
         chat: Option<i64>,
     },

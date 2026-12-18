@@ -26,17 +26,18 @@ cp target/release/tgcli /usr/local/bin/
 ## Features
 
 - **Auth**: Phone → code → 2FA authentication
-- **Sync**: Incremental sync with checkpoints, stored in libSQL (turso) with FTS5
+- **Sync**: Incremental sync with checkpoints, stored locally in turso
 - **Chats**: List, search, create, join/leave, archive, pin, mute
-- **Messages**: List, search (FTS5 + global API), send, edit, delete, forward, download
+- **Messages**: List, search (local + global API), send, edit, delete, forward, download
 - **Contacts**: List and search from local DB
-- **Admin**: Ban, kick, promote, demote group members
+- **Admin**: Ban, kick, promote, demote group members (`tgcli chats ban|kick|promote|demote`)
 - **Read**: Mark messages as read
-- **Stickers**: List, search, send stickers
+- **Stickers**: List, search, send stickers (`tgcli send --sticker`)
 - **Polls**: Create polls
 - **Profile**: Show and update your profile
 - **Folders**: Create and manage chat folders
-- **Output**: Human-readable tables or `--json`
+- **Output**: Text, markdown or `--json`
+- **Agents**: Chats by `@username` or name, JSON errors, and a built-in agent skill (`tgcli skill install`)
 
 ## Quick Start
 
@@ -47,37 +48,33 @@ tgcli auth
 # Sync messages (incremental by default)
 tgcli sync
 
-# Full sync (first time or refresh)
-tgcli sync --full
-
 # List chats
 tgcli chats list
 
-# Search messages locally (FTS5)
+# Search messages locally
 tgcli messages search "hello"
 
 # Search messages globally (Telegram API)
 tgcli messages search --global "hello"
 
 # Send a message
-tgcli send --to <chat_id> --message "Hello!"
+tgcli send --to @alice --message "Hello!"
 
 # Download media from a message
-tgcli messages download --chat <chat_id> --message <msg_id>
+tgcli messages download --chat @alice --id <msg_id>
 ```
 
 ## Sync Behavior
 
 - **First run**: Fetches all chats + last 50 messages per chat (configurable with `--messages-per-chat`)
-- **Subsequent runs**: Pure incremental sync — only fetches new messages since last checkpoint
-- **`--full`**: Forces a full sync, ignoring checkpoints
+- **Subsequent runs**: Pure incremental sync, only fetches new messages since last checkpoint
 
 ```bash
 # Default incremental sync
 tgcli sync
 
-# Full sync with 100 messages per chat
-tgcli sync --full --messages-per-chat 100
+# Sync with 100 messages per new chat
+tgcli sync --messages-per-chat 100
 
 # Sync with progress suppressed
 tgcli sync --no-progress
@@ -85,6 +82,18 @@ tgcli sync --no-progress
 # Output as JSONL stream
 tgcli sync --stream
 ```
+
+## Using tgcli from coding agents
+
+`tgcli skill install` writes a skill (`SKILL.md`) that teaches coding agents how to use tgcli. By default it installs for every agent it finds in your home directory (Claude Code, Codex, OpenCode, Pi and `~/.agents`). Pick some with `--agent claude --agent codex`, or a folder with `--dir`. Run it again after upgrading tgcli to update the skill; `tgcli skill show` prints it.
+
+What makes it easier to drive from scripts and agents:
+
+- `--chat`, `--to`, `--user`, `--from` and `--ignore` take an ID, an `@username` or an exact chat name from the local database.
+- `--json` is short for `--output json`. `TGCLI_STORE` and `TGCLI_OUTPUT` set the defaults.
+- With JSON output, errors are one JSON line on stderr. Exit codes: 1 error, 2 bad arguments, 3 not logged in.
+- `send --message -` reads the message from stdin.
+- `tgcli auth` fails at once without a terminal, and `clear`/`wipe` need `--yes` when there is no terminal.
 
 ## Daemon (Optional)
 
@@ -138,7 +147,7 @@ src/
     users.rs       Show/block/unblock users
     typing.rs      Send typing indicator
     completions.rs Shell completions
-  store/           turso (libSQL) + FTS5 storage
+  store/           turso (libSQL) storage
   tg/              grammers client wrapper
   app/             App struct + business logic
   out/             Output formatting
@@ -147,7 +156,7 @@ src/
 ## Storage
 
 - Session: `~/.tgcli/session.db` (grammers SqliteSession)
-- Data: `~/.tgcli/tgcli.db` (chats, contacts, messages + FTS5)
+- Data: `~/.tgcli/tgcli.db` (chats, contacts, messages)
 
 Multi-account support via `--store`:
 ```bash
@@ -176,9 +185,9 @@ tgcli completions fish > ~/.config/fish/completions/tgcli.fish
 
 ## Why Rust?
 
-The Go version (`tgcli-go`) uses TDLib (C++), requiring complex cross-compilation and system dependencies. `tgcli` is pure Rust — zero C/C++ deps, single `cargo build`, tiny binary.
+The Go version (`tgcli-go`) uses TDLib (C++), requiring complex cross-compilation and system dependencies. `tgcli` is pure Rust: zero C/C++ deps, single `cargo build`, tiny binary.
 
-Uses [turso](https://github.com/tursodatabase/libsql) for database storage — a pure Rust libSQL implementation with no native compilation required.
+Uses [turso](https://github.com/tursodatabase/libsql) for database storage (a pure Rust libSQL implementation with no native compilation required.
 
 ## License
 

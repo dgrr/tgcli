@@ -14,7 +14,7 @@ pub enum PollsCommand {
 
 #[derive(Args, Debug, Clone)]
 pub struct CreateArgs {
-    /// Chat ID to send the poll to
+    /// Chat ID to send the poll to; also takes @username or exact name
     #[arg(long)]
     pub chat: i64,
 
@@ -37,12 +37,12 @@ pub struct CreateArgs {
 
 #[derive(Args, Debug, Clone)]
 pub struct VoteArgs {
-    /// Chat ID where the poll is
+    /// Chat ID where the poll is; also takes @username or exact name
     #[arg(long)]
     pub chat: i64,
 
     /// Message ID of the poll
-    #[arg(long)]
+    #[arg(long, visible_alias = "id")]
     pub message: i64,
 
     /// Option index to vote for (0-based, can specify multiple for multi-choice polls)

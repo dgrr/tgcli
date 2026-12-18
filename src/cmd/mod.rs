@@ -13,6 +13,7 @@ pub mod polls;
 pub mod profile;
 pub mod read;
 pub mod send;
+pub mod skill;
 pub mod stickers;
 pub mod sync;
 pub mod topics;
@@ -98,6 +99,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: drafts::DraftsCommand,
     },
+    /// Print or install the agent skill that teaches coding agents to use tgcli
+    Skill {
+        #[command(subcommand)]
+        cmd: skill::SkillCommand,
+    },
     /// Show version info
     Version,
     /// Generate shell completions
@@ -130,6 +136,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Profile { cmd } => profile::run(&cli, cmd).await,
         Command::Export(args) => export::run(&cli, args).await,
         Command::Drafts { cmd } => drafts::run(&cli, cmd).await,
+        Command::Skill { cmd } => skill::run(&cli, cmd),
         Command::Version => {
             version::run(&cli);
             Ok(())

@@ -15,7 +15,7 @@ pub enum ExportFormat {
 pub enum MessagesCommand {
     /// Fetch older messages from Telegram (backfill history)
     Fetch {
-        /// Chat ID (required)
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Topic ID (for forum groups)
@@ -30,7 +30,7 @@ pub enum MessagesCommand {
     },
     /// List messages
     List {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: Option<i64>,
         /// Topic ID (for forum groups)
@@ -65,13 +65,13 @@ pub enum MessagesCommand {
     Search {
         /// Search query
         query: String,
-        /// Chat ID filter
+        /// Chat ID filter; also takes @username or exact name
         #[arg(long)]
         chat: Option<i64>,
         /// Topic ID (for forum groups)
         #[arg(long)]
         topic: Option<i32>,
-        /// Sender ID filter
+        /// Sender ID filter; also takes @username or exact name
         #[arg(long)]
         from: Option<i64>,
         /// Limit results
@@ -104,7 +104,7 @@ pub enum MessagesCommand {
     },
     /// Export messages to stdout (JSON or CSV)
     Export {
-        /// Chat ID (required)
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Output format
@@ -128,7 +128,7 @@ pub enum MessagesCommand {
     },
     /// Show message context around a message
     Context {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID
@@ -143,7 +143,7 @@ pub enum MessagesCommand {
     },
     /// Show a single message
     Show {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID
@@ -152,7 +152,7 @@ pub enum MessagesCommand {
     },
     /// Delete messages from a chat (always deletes for everyone)
     Delete {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID(s) to delete (repeatable)
@@ -161,13 +161,13 @@ pub enum MessagesCommand {
     },
     /// Forward a message to another chat
     Forward {
-        /// Source chat ID
+        /// Source chat ID; also takes @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID to forward
         #[arg(long)]
         id: i64,
-        /// Destination chat ID
+        /// Destination chat ID; also takes @username or exact name
         #[arg(long)]
         to: i64,
         /// Destination topic ID (for forum groups)
@@ -176,19 +176,19 @@ pub enum MessagesCommand {
     },
     /// Edit a message's text
     Edit {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID to edit
         #[arg(long)]
         id: i64,
         /// New message text
-        #[arg(long)]
+        #[arg(long, visible_alias = "message")]
         text: String,
     },
     /// Pin a message in a chat
     Pin {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID to pin
@@ -203,7 +203,7 @@ pub enum MessagesCommand {
     },
     /// Unpin a message in a chat
     Unpin {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID to unpin
@@ -215,11 +215,11 @@ pub enum MessagesCommand {
     },
     /// Add or remove a reaction from a message
     React {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID to react to
-        #[arg(long, name = "message")]
+        #[arg(long = "id", name = "message", visible_aliases = ["msg-id", "message"])]
         msg_id: i64,
         /// Emoji reaction (e.g., "👍", "❤️", "🔥")
         #[arg(long)]
@@ -230,11 +230,11 @@ pub enum MessagesCommand {
     },
     /// Download media from a message
     Download {
-        /// Chat ID
+        /// Chat ID, @username or exact name
         #[arg(long)]
         chat: i64,
         /// Message ID containing media
-        #[arg(long = "message")]
+        #[arg(long = "message", visible_alias = "id")]
         msg_id: i64,
         /// Output path (default: current directory with auto-detected filename)
         #[arg(long, short)]

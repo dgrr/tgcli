@@ -1,215 +1,163 @@
 ---
 name: tgcli
-description: Telegram CLI for syncing, searching, sending messages, and managing chats. Pure Rust implementation with no TDLib dependency. Supports multi-account setups, local FTS5 search, media download, scheduled messages, and real-time daemon mode. Use for interacting with Telegram from the command line or in scripts.
+description: Read, search and send Telegram messages from the command line with tgcli. Use when the user asks to check, summarize, search, reply to or send Telegram messages, list Telegram chats, contacts, groups, channels or forum topics, download Telegram media, or manage Telegram chats and folders.
 ---
 
-# tgcli – Telegram CLI
+# tgcli
 
-Pure Rust Telegram client. No TDLib. Fast. Cross-platform.
+`tgcli` is a Telegram client CLI. It syncs chats and messages into a local
+database, reads and searches that database offline, and talks to Telegram for
+anything that sends or changes something.
 
-## Quick Start
+## Before you start
 
-```bash
-tgcli auth                     # Authenticate (first time)
-tgcli sync                     # Incremental sync
-tgcli chats list --output markdown      # List chats (markdown recommended)
-tgcli messages list --chat 987654321 --output markdown  # List messages from chat
-tgcli send --to 123456789 --message "Hello there!"  # Send message
-```
+1. Check the session: `tgcli auth status --json`.
+2. If `"authenticated": false`, stop and ask the user to run `tgcli auth` in
+   their own terminal. It needs a phone number, a login code and maybe a 2FA
+   password, so you cannot run it for them. Any command that needs Telegram
+   exits with code 3 when the session is not logged in.
+3. Pull recent data: `tgcli sync --quiet`. Reads (`chats list`,
+   `messages list`, `messages search`) only see what was synced.
 
-## Core Commands
+## Rules
 
-### Sync
+- Ask the user before anything that others can see or that cannot be undone:
+  sending, replying, forwarding, editing, deleting, reacting, joining or
+  leaving chats, banning, blocking, `wipe`, `clear`. Show them the exact text
+  and recipient first.
+- Use `--json` when you need IDs or fields. Use `--output markdown` when you
+  only need to read text; it is shorter.
+- Errors go to stderr. With `--json` they are one line:
+  `{"error":"...","exit_code":1}`. Exit codes: 0 ok, 1 error, 2 bad arguments,
+  3 not authenticated.
 
-Fetch updates from Telegram servers. Always incremental (skips duplicates).
+## Naming chats and people
 
-```bash
-tgcli sync                     # Default (shows summary)
-tgcli sync -q                  # Quiet (no output)
-tgcli sync --full              # Full sync (all messages)
-tgcli sync --download-media    # Save media files
-tgcli sync --stream            # JSONL streaming (for pipelines)
-```
+`--chat`, `--to`, `--user`, `--from` and `--ignore` take any of:
 
-### Chats
+- a numeric ID: `--chat -1001234567890`
+- an `@username`: `--to @alice`
+- an exact chat or contact name (case-insensitive): `--chat "Project Alpha"`
 
-Manage chats: list, search, archive, pin, mute, create groups, join, leave.
+Names are looked up in the local database. If a name matches several chats,
+the error lists their IDs; pick one and pass it. If nothing matches, run
+`tgcli sync` or find the chat with `tgcli chats list --query <text> --json`.
 
-```bash
-tgcli chats list --output markdown           # List (markdown recommended)
-tgcli chats list --limit 50                  # Limit results
-tgcli chats search "DevTeam"                 # Search by name
-tgcli chats archive 987654321                # Archive specific chat
-tgcli chats pin 987654321                    # Pin chat
-tgcli chats mute 987654321                   # Mute notifications
-tgcli chats create --group "Project Alpha" --user 111222333  # Create group
-tgcli chats join https://t.me/joinchat/...   # Join via invite link
-tgcli chats leave 987654321                  # Leave chat
-```
-
-### Messages
-
-List, search, show, download, delete messages. Supports forum topics.
+## Reading
 
 ```bash
-tgcli messages list --chat 987654321 --output markdown  # List messages (markdown)
-tgcli messages list --chat 987654321 --limit 100        # Limit to 100 messages
-tgcli messages list --chat 987654321 --topic 42         # Forum topic messages
-tgcli messages search "project deadline" --output markdown  # Local search (markdown)
-tgcli messages search --global "urgent task"               # Telegram API search
-tgcli messages show --chat 987654321 --message 4567       # Show specific message
-tgcli messages context --chat 987654321 --message 4567    # Show with context
-tgcli messages download --chat 987654321 --message 4567   # Download media
-tgcli messages delete --chat 987654321 --message 4567     # Delete message
+tgcli chats list --limit 20 --output markdown        # recent chats
+tgcli chats list --query alpha --json                # filter local chats by name
+tgcli chats show --chat @alice --json                # one chat
+tgcli messages list --chat @alice --limit 30 --output markdown
+tgcli messages list --chat "Project Alpha" --since yesterday --output markdown
+tgcli messages list --today --ignore-channels --output markdown   # all chats, today
+tgcli messages search "invoice" --output markdown    # local search
+tgcli messages search "invoice" --chat @alice --from @bob --json
+tgcli messages search "invoice" --global --json      # Telegram server search
+tgcli messages show --chat @alice --id 4567 --json
+tgcli messages context --chat @alice --id 4567 --before 5 --after 5 --output markdown
+tgcli messages fetch --chat @alice --limit 200       # backfill older history
+tgcli topics list --chat "Dev Forum" --json          # forum topics
+tgcli topics messages --chat "Dev Forum" --topic 42 --output markdown
+tgcli contacts list --json
+tgcli contacts search --query alice --json
+tgcli users show --user @alice --json
+tgcli chats members --chat "Project Alpha" --json
+tgcli chats search "rust" --json                     # find public chats on Telegram
+tgcli drafts list --json
+tgcli folders list --json
+tgcli stickers list --json
+tgcli profile show --json
 ```
 
-### Send
+Time flags (`--since`, `--until`, `--after`, `--before` on `messages list`)
+take RFC3339, `YYYY-MM-DD`, `today`, `yesterday` or `"2 days ago"`.
 
-Send messages, files, voice/video notes, scheduled messages, replies.
+## Sending
 
 ```bash
-tgcli send --to 123456789 --message "Hello from tgcli"      # Text message
-tgcli send --to 123456789 --file report.pdf                  # Send file
-tgcli send --to 123456789 --voice note.ogg                   # Voice message
-tgcli send --to 123456789 --video video.mp4                  # Video note
-tgcli send --to 123456789 --message "Meeting tomorrow" --schedule "tomorrow 9am"  # Scheduled
-tgcli send --to 123456789 --message "Agreed" --reply-to 5678 # Reply to message
+tgcli send --to @alice --message "On my way"
+printf 'Line one\nLine two\n' | tgcli send --to @alice --message -   # body from stdin
+tgcli send --to @alice --message "**bold**" --parse-mode markdown
+tgcli send --to @alice --message "Agreed" --reply-to 4567
+tgcli send --to "Dev Forum" --topic 42 --message "Deployed"
+tgcli send --to @alice --file report.pdf --caption "Q3 report"
+tgcli send --to @alice --photo chart.png
+tgcli send --to @alice --message "Standup" --schedule 2026-03-01T09:00:00Z
+tgcli send --to @alice --message "Ping" --schedule-in 3600
+tgcli messages edit --chat @alice --id 4567 --text "Fixed typo"
+tgcli messages forward --chat @alice --id 4567 --to @bob
+tgcli messages react --chat @alice --id 4567 --emoji "👍"
+tgcli messages download --chat @alice --id 4567 --dest ./downloads
+tgcli messages delete --chat @alice --id 4567        # deletes for everyone
+tgcli read --chat @alice                             # mark as read
+tgcli typing --chat @alice
+tgcli polls create --chat "Team" --question "Lunch?" --option Pizza --option Sushi
+tgcli polls vote --chat "Team" --id 890 --option 0
 ```
 
-### Contacts
+`send --json` prints the new message ID: `{"sent":true,"to":123,"id":4568}`.
 
-List and search contacts.
+## Managing chats
 
 ```bash
-tgcli contacts list --output markdown   # List contacts (markdown)
-tgcli contacts search "Alice"           # Search by name
+tgcli chats archive --chat @alice          # also unarchive, pin, unpin
+tgcli chats mute --chat "Noisy Group" --duration 8h
+tgcli chats unmute --chat "Noisy Group"
+tgcli chats create --name "Project Alpha" --type group
+tgcli chats join --link https://t.me/+AbCdEf   # or --username somechannel
+tgcli chats leave --chat "Old Group"
+tgcli chats invite-link --chat "Project Alpha"
+tgcli chats ban --chat "Project Alpha" --user @spammer   # also kick, unban, promote, demote
+tgcli chats delete <CHAT_ID>               # local database only
+tgcli folders create --name Work
+tgcli folders add --chat "Project Alpha" --folder 3
+tgcli users block --user @spammer
+tgcli profile set --bio "Hello"
+tgcli drafts clear --chat @alice
 ```
 
-### Users
-
-Show user info, block/unblock.
+## Sync, export and the daemon
 
 ```bash
-tgcli users show 123456789      # Show user profile
-tgcli users block 123456789     # Block user
-tgcli users unblock 123456789   # Unblock user
+tgcli sync                       # incremental sync of chats and recent messages
+tgcli sync --quiet               # print only "Sync complete"
+tgcli sync chats                 # chat list only
+tgcli sync msgs --chat @alice    # messages for chats already in the database
+tgcli sync --download-media      # also save media under <store>/media
+tgcli export --chat @alice --format html > alice.html
+tgcli messages export --chat @alice --format csv > alice.csv
+tgcli daemon --stream            # stay connected, print new messages as JSONL
+tgcli daemon-service install     # run the daemon in the background (systemd or launchd)
+tgcli daemon-service status
 ```
 
-### Stickers
+The daemon keeps the database current while it runs, so reads need no sync.
 
-List, search, and send stickers.
+## Accounts and storage
+
+Each store directory is one Telegram account. The default is `~/.tgcli`
+(`session.db` for the login, `tgcli.db` for synced data, `media/` for files).
 
 ```bash
-tgcli stickers list --output markdown   # List sticker packs (markdown)
-tgcli stickers search "cat"             # Search sticker sets
-tgcli stickers send --to 123456789 --sticker CAT_ABC123  # Send sticker
+tgcli --store ~/.tgcli-work chats list
+export TGCLI_STORE=~/.tgcli-work      # same, for every command
+export TGCLI_OUTPUT=json              # default output format
 ```
 
-### Folders
-
-Create and manage chat folders.
+## Maintenance
 
 ```bash
-tgcli folders list --output markdown   # List folders (markdown)
-tgcli folders create "Work Chats"      # Create new folder
-tgcli folders delete 5                 # Delete folder by ID
+tgcli auth status --json
+tgcli auth logout
+tgcli clear --yes                # empty the local database, keep the login
+tgcli wipe --yes                 # delete tgcli.db, keep the login
+tgcli skill install              # install this guide for detected coding agents
+tgcli skill show                 # print this guide
+tgcli completions zsh
+tgcli version
 ```
 
-### Admin (Groups/Channels)
-
-Ban, kick, promote, demote members.
-
-```bash
-tgcli admin ban --chat 111222333 --user 999888777       # Ban user
-tgcli admin kick --chat 111222333 --user 999888777      # Kick user
-tgcli admin unban --chat 111222333 --user 999888777     # Unban user
-tgcli admin promote --chat 111222333 --user 999888777   # Promote to admin
-tgcli admin demote --chat 111222333 --user 999888777    # Demote admin
-```
-
-### Daemon (Real-Time)
-
-Listen for real-time updates from Telegram servers. Optional — use `sync` for most workflows.
-
-```bash
-tgcli daemon                    # Listen for updates
-tgcli daemon --stream           # JSONL output
-tgcli daemon --no-backfill      # Skip background sync
-tgcli daemon --ignore 987654321 # Ignore specific chat
-tgcli daemon --ignore-channels  # Skip all channels
-```
-
-### Other
-
-```bash
-tgcli read --chat 987654321              # Mark chat as read
-tgcli typing --chat 987654321            # Send typing indicator
-tgcli profile show                       # Show your profile
-tgcli profile set --first-name "Alex"    # Update your name
-tgcli completions bash                   # Shell completions
-tgcli wipe                               # Reset database (keeps auth)
-```
-
-## Multi-Account
-
-Use `--store` to manage multiple Telegram accounts:
-
-```bash
-tgcli --store ~/.tgcli-personal sync
-tgcli --store ~/.tgcli-work chats list --output markdown
-tgcli --store ~/.tgcli-bot messages list --chat 987654321
-```
-
-## Output Formats
-
-Always use **markdown** when available (recommended for LLMs and piping):
-
-```bash
-tgcli chats list                    # Human-readable table (default)
-tgcli chats list --output markdown  # Markdown (recommended for LLMs/pipes)
-tgcli chats list --output json      # JSON for parsing
-```
-
-**Markdown advantages:**
-- Readable structure (headers, bullet points, dividers)
-- Pipe to ripgrep/grep for filtering
-- Feed to LLMs for processing
-- Consistent across commands
-
-## Storage
-
-Data stored in `--store` directory (default `~/.tgcli/`):
-
-```
-~/.tgcli/session.db    # Telegram session & authentication
-~/.tgcli/tgcli.db      # Messages, chats, contacts (FTS5-indexed)
-~/.tgcli/media/        # Downloaded media files
-```
-
-## Tips & Tricks
-
-**Search messages with ripgrep:**
-
-```bash
-tgcli messages list --chat 987654321 --output markdown | rg "keyword"
-```
-
-**Export to markdown file:**
-
-```bash
-tgcli messages list --chat 987654321 --output markdown > exported.md
-```
-
-**Sync multiple accounts in parallel:**
-
-```bash
-for account in personal work bot; do
-  tgcli --store ~/.tgcli-$account sync -q &
-done
-wait
-```
-
-## Links
-
-- GitHub: https://github.com/dgrr/tgcli
-- Crates.io: https://crates.io/crates/tgcli
+`clear` and `wipe` refuse to run without `--yes` when there is no terminal or
+output is JSON.

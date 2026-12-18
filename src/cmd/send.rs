@@ -16,11 +16,11 @@ pub enum ParseMode {
 
 #[derive(Args, Debug, Clone)]
 pub struct SendArgs {
-    /// Recipient chat ID
+    /// Recipient chat ID; also takes @username or exact name
     #[arg(long)]
     pub to: i64,
 
-    /// Message text (required unless --sticker or media is provided)
+    /// Message text, or `-` to read it from stdin (required unless --sticker or media is provided)
     #[arg(long, required_unless_present_any = ["sticker", "photo", "video", "file", "voice"])]
     pub message: Option<String>,
 
@@ -97,6 +97,21 @@ fn parse_schedule(
         return Ok(Some(scheduled_time));
     }
     Ok(None)
+}
+
+/// Read a message body from stdin, dropping one trailing newline.
+fn read_stdin_message() -> Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    let text = text
+        .strip_suffix('\n')
+        .map(|t| t.strip_suffix('\r').unwrap_or(t))
+        .unwrap_or(&text);
+    if text.trim().is_empty() {
+        anyhow::bail!("--message -: stdin was empty");
+    }
+    Ok(text.to_string())
 }
 
 pub async fn run(cli: &Cli, args: &SendArgs) -> Result<()> {
@@ -216,10 +231,12 @@ pub async fn run(cli: &Cli, args: &SendArgs) -> Result<()> {
     }
 
     // Handle text message
-    let message = args
-        .message
-        .as_ref()
-        .expect("message required when no sticker");
+    let message = match args.message.as_deref() {
+        Some("-") => read_stdin_message()?,
+        Some(text) => text.to_string(),
+        None => anyhow::bail!("--message is required"),
+    };
+    let message = message.as_str();
 
     let parse_mode = match args.parse_mode {
         ParseMode::Markdown => "markdown",
