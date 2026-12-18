@@ -15,10 +15,10 @@ name = "tgcli"
 path = "src/main.rs"
 
 [dependencies]
-grammers-client = { version = "0.8", features = ["fs", "markdown", "html"] }
-grammers-session = "0.8"
-grammers-tl-types = "0.8"
-grammers-mtsender = "0.8"
+grammers-client = { version = "0.12", features = ["fs", "markdown", "html"] }
+grammers-session = "0.12"
+grammers-tl-types = "0.12"
+grammers-mtsender = "0.12"
 turso = "0.7"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
@@ -36,6 +36,7 @@ rpassword = "7"
 base64 = "0.23"
 rand = "0.10.5"
 futures = "0.3"
+jiff = "0.2"
 
 [profile.release]
 opt-level = 3

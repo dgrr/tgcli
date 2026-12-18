@@ -20,22 +20,22 @@ pub struct TgClient {
 impl TgClient {
     /// Connect with updates support.
     /// Returns the client and an updates receiver.
-    pub fn connect_with_updates(
+    pub async fn connect_with_updates(
         session_path: &str,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<UpdatesLike>)> {
-        let session = Arc::new(SqliteSession::open(session_path).with_context(|| {
+    ) -> Result<(Self, mpsc::Receiver<UpdatesLike>)> {
+        let session = Arc::new(SqliteSession::open(session_path).await.with_context(|| {
             format!(
                 "Failed to open session database at '{}'. Check file permissions.",
                 session_path
             )
         })?);
 
-        let pool = SenderPool::new(Arc::clone(&session) as Arc<SqliteSession>, API_ID);
-        let client = Client::new(&pool);
-
         let SenderPool {
-            runner, updates, ..
-        } = pool;
+            runner,
+            updates,
+            handle,
+        } = SenderPool::new(Arc::clone(&session), API_ID);
+        let client = Client::new(handle);
 
         let pool_handle = tokio::spawn(async move {
             runner.run().await;
@@ -57,4 +57,27 @@ impl Drop for TgClient {
         self.client.disconnect();
         self.pool_handle.abort();
     }
+}
+
+/// A peer's reference for API calls. Falls back to the ambient (zero) access
+/// hash when the session has none, as grammers 0.8 did.
+pub async fn peer_ref(
+    peer: &grammers_client::peer::Peer,
+) -> Result<grammers_session::types::PeerRef> {
+    let found = peer.to_ref().await.map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to look up peer {}: {e}",
+            peer.id().bare_id_unchecked()
+        )
+    })?;
+    Ok(found.unwrap_or(grammers_session::types::PeerRef {
+        id: peer.id(),
+        auth: grammers_session::types::PeerAuth::default(),
+    }))
+}
+
+/// Convert a grammers timestamp to chrono.
+pub fn to_chrono(ts: jiff::Timestamp) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(ts.as_second(), ts.subsec_nanosecond().unsigned_abs())
+        .unwrap_or_default()
 }

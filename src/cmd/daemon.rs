@@ -12,8 +12,9 @@ use crate::Cli;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Args;
-use grammers_client::types::Peer;
-use grammers_client::{Update, UpdatesConfiguration};
+use grammers_client::peer::Peer;
+use grammers_client::update::Update;
+use grammers_mtsender::UpdatesConfiguration;
 use grammers_tl_types as tl;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,12 +49,14 @@ pub struct DaemonArgs {
 
 /// Extract chat_id from a Peer
 fn extract_chat_id_from_peer(peer: &Peer) -> i64 {
-    peer.id().bare_id()
+    peer.id().bare_id_unchecked()
 }
 
 /// Extract sender_id from a Message update
-fn extract_sender_id(msg: &grammers_client::types::update::Message) -> i64 {
-    msg.sender().map(|s| s.id().bare_id()).unwrap_or(0)
+fn extract_sender_id(msg: &grammers_client::update::Message) -> i64 {
+    msg.sender()
+        .map(|s| s.id().bare_id_unchecked())
+        .unwrap_or(0)
 }
 
 /// Extract topic_id from a raw update if present
@@ -89,6 +92,7 @@ fn chat_kind_from_peer(peer: &Peer) -> &'static str {
                 "channel"
             }
         }
+        Peer::Community(_) => "community",
     }
 }
 
@@ -98,12 +102,13 @@ fn chat_name_from_peer(peer: &Peer) -> String {
         Peer::User(u) => u
             .first_name()
             .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("User {}", u.bare_id())),
+            .unwrap_or_else(|| format!("User {}", u.id().bare_id_unchecked())),
         Peer::Group(g) => g
             .title()
             .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("Group {}", g.id().bare_id())),
+            .unwrap_or_else(|| format!("Group {}", g.id().bare_id_unchecked())),
         Peer::Channel(c) => c.title().to_string(),
+        Peer::Community(c) => c.title().to_string(),
     }
 }
 
@@ -112,7 +117,7 @@ fn username_from_peer(peer: &Peer) -> Option<String> {
     match peer {
         Peer::User(u) => u.username().map(|s| s.to_string()),
         Peer::Channel(c) => c.username().map(|s| s.to_string()),
-        Peer::Group(_) => None,
+        Peer::Group(_) | Peer::Community(_) => None,
     }
 }
 
@@ -133,6 +138,7 @@ fn access_hash_from_peer(peer: &Peer) -> Option<i64> {
         }
         Peer::Channel(c) => c.raw.access_hash,
         Peer::Group(_) => None, // Basic groups don't have access_hash
+        Peer::Community(c) => c.raw.access_hash,
     }
 }
 
@@ -166,13 +172,17 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
 
     // Start the update stream - this subscribes to updates immediately
     // catch_up: true means it will also fetch any missed updates since last session
-    let mut update_stream = app.tg.client.stream_updates(
-        updates_rx,
-        UpdatesConfiguration {
-            catch_up: !args.no_backfill, // Catch up on missed updates if backfill enabled
-            ..Default::default()
-        },
-    );
+    let mut update_stream = app
+        .tg
+        .client
+        .stream_updates(
+            updates_rx,
+            UpdatesConfiguration {
+                catch_up: !args.no_backfill, // Catch up on missed updates if backfill enabled
+            },
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to start the update stream: {e}"))?;
 
     // Spawn background sync task if backfill is enabled
     let backfill_handle = if !args.no_backfill {
@@ -271,8 +281,8 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
                             Update::NewMessage(msg) => {
                                 // Get the peer (chat) from the message
                                 let peer = match msg.peer() {
-                                    Ok(p) => p.clone(),
-                                    Err(_) => {
+                                    Some(p) => p.clone(),
+                                    None => {
                                         log::warn!("Could not resolve peer for message {}", msg.id());
                                         continue;
                                     }
@@ -292,7 +302,7 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
                                 let sender_id = extract_sender_id(&msg);
                                 let from_me = msg.outgoing();
                                 let text = msg.text().to_string();
-                                let ts = msg.date();
+                                let ts = crate::tg::to_chrono(msg.date());
                                 let reply_to_id = msg.reply_to_message_id().map(|id| id as i64);
                                 let topic_id = extract_topic_id_from_raw(&msg.raw);
                                 let media_type = msg.media().map(|_| "media".to_string());
@@ -372,8 +382,8 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
                             Update::MessageEdited(msg) => {
                                 // Get the peer (chat) from the message
                                 let peer = match msg.peer() {
-                                    Ok(p) => p,
-                                    Err(_) => {
+                                    Some(p) => p,
+                                    None => {
                                         log::warn!("Could not resolve peer for edited message {}", msg.id());
                                         continue;
                                     }
@@ -470,7 +480,9 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
     if !args.quiet {
         eprintln!("Syncing session state...");
     }
-    update_stream.sync_update_state();
+    if let Err(e) = update_stream.sync_update_state().await {
+        log::warn!("Failed to save update state: {e}");
+    }
 
     if !args.quiet {
         eprintln!(

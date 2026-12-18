@@ -4,10 +4,12 @@ use crate::store::UpsertMessageParams;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
-use grammers_client::types::{Media, Message as TgMessage, Peer};
+use grammers_client::media::Media;
+use grammers_client::message::Message as TgMessage;
+use grammers_client::peer::Peer;
 use grammers_client::Client;
-use grammers_session::defs::{PeerAuth, PeerId, PeerRef};
 use grammers_session::storages::SqliteSession;
+use grammers_session::types::{PeerAuth, PeerId, PeerRef};
 use grammers_session::Session;
 use grammers_tl_types as tl;
 use std::collections::HashSet;
@@ -66,7 +68,7 @@ fn media_info(media: &Media) -> (String, String) {
             };
 
             // Try to get extension from filename first
-            let ext = if let Some(name) = Some(doc.name()).filter(|n| !n.is_empty()) {
+            let ext = if let Some(name) = doc.name().filter(|n| !n.is_empty()) {
                 Path::new(name)
                     .extension()
                     .and_then(|e| e.to_str())
@@ -268,7 +270,7 @@ impl App {
     /// Try to resolve a chat ID to a PeerRef from the session cache (no API calls).
     /// If the peer is not in the session cache but we have a stored access_hash, use that.
     /// Returns None if the chat is not cached and we have no stored access_hash.
-    fn resolve_peer_from_session(
+    async fn resolve_peer_from_session(
         &self,
         chat_id: i64,
         kind: &str,
@@ -278,11 +280,11 @@ impl App {
         match kind {
             "channel" | "group" => {
                 // Channels and megagroups use channel peer IDs
-                let channel_peer_id = PeerId::channel(chat_id);
-                if let Some(info) = self.tg.session.peer(channel_peer_id) {
+                let channel_peer_id = PeerId::channel_unchecked(chat_id);
+                if let Some(info) = self.tg.session.peer(channel_peer_id).await.ok().flatten() {
                     return Some(PeerRef {
                         id: channel_peer_id,
-                        auth: info.auth(),
+                        auth: info.auth().unwrap_or_default(),
                     });
                 }
                 // Fallback to stored access_hash if available
@@ -294,11 +296,11 @@ impl App {
                 }
             }
             "user" => {
-                let user_peer_id = PeerId::user(chat_id);
-                if let Some(info) = self.tg.session.peer(user_peer_id) {
+                let user_peer_id = PeerId::user_unchecked(chat_id);
+                if let Some(info) = self.tg.session.peer(user_peer_id).await.ok().flatten() {
                     return Some(PeerRef {
                         id: user_peer_id,
-                        auth: info.auth(),
+                        auth: info.auth().unwrap_or_default(),
                     });
                 }
                 // Fallback to stored access_hash if available
@@ -314,30 +316,30 @@ impl App {
 
         // Fallback: try all peer types from session cache
         // Try as channel first (most common for groups)
-        let channel_peer_id = PeerId::channel(chat_id);
-        if let Some(info) = self.tg.session.peer(channel_peer_id) {
+        let channel_peer_id = PeerId::channel_unchecked(chat_id);
+        if let Some(info) = self.tg.session.peer(channel_peer_id).await.ok().flatten() {
             return Some(PeerRef {
                 id: channel_peer_id,
-                auth: info.auth(),
+                auth: info.auth().unwrap_or_default(),
             });
         }
 
         // Try as user
-        let user_peer_id = PeerId::user(chat_id);
-        if let Some(info) = self.tg.session.peer(user_peer_id) {
+        let user_peer_id = PeerId::user_unchecked(chat_id);
+        if let Some(info) = self.tg.session.peer(user_peer_id).await.ok().flatten() {
             return Some(PeerRef {
                 id: user_peer_id,
-                auth: info.auth(),
+                auth: info.auth().unwrap_or_default(),
             });
         }
 
         // Try as small group chat (basic groups have different IDs)
         if chat_id > 0 && chat_id <= 999999999999 {
-            let chat_peer_id = PeerId::chat(chat_id);
-            if let Some(info) = self.tg.session.peer(chat_peer_id) {
+            let chat_peer_id = PeerId::chat_unchecked(chat_id);
+            if let Some(info) = self.tg.session.peer(chat_peer_id).await.ok().flatten() {
                 return Some(PeerRef {
                     id: chat_peer_id,
-                    auth: info.auth(),
+                    auth: info.auth().unwrap_or_default(),
                 });
             }
             // Small group chats don't need access_hash, so try with default auth
@@ -473,7 +475,7 @@ impl App {
             }
             let peer = dialog.peer();
             let (kind, name, username, is_forum, access_hash) = peer_info(peer);
-            let id = peer.id().bare_id();
+            let id = peer.id().bare_id_unchecked();
 
             if should_ignore(id, &kind) {
                 continue;
@@ -499,7 +501,7 @@ impl App {
                 self.get_store()
                     .await?
                     .upsert_contact(
-                        user.bare_id(),
+                        user.id().bare_id_unchecked(),
                         user.username(),
                         user.first_name().unwrap_or(""),
                         user.last_name().unwrap_or(""),
@@ -546,7 +548,7 @@ impl App {
                     break;
                 }
                 let (kind, name, username, is_forum, access_hash) = peer_info(&peer);
-                let id = peer.id().bare_id();
+                let id = peer.id().bare_id_unchecked();
 
                 if should_ignore(id, &kind) {
                     continue;
@@ -572,7 +574,7 @@ impl App {
                     self.get_store()
                         .await?
                         .upsert_contact(
-                            user.bare_id(),
+                            user.id().bare_id_unchecked(),
                             user.username(),
                             user.first_name().unwrap_or(""),
                             user.last_name().unwrap_or(""),
@@ -626,9 +628,9 @@ impl App {
         let chat_filter = opts.chat_filter;
         let skip_archived = opts.skip_archived;
         let archived_only = opts.archived_only;
-        let chats_to_sync: Vec<_> = all_chats
-            .into_iter()
-            .filter(|chat| {
+        let mut chats_to_sync = Vec::new();
+        for chat in all_chats {
+            let keep = (|| {
                 // If chat_filter is set, only include that specific chat
                 if let Some(filter_id) = chat_filter {
                     if chat.id != filter_id {
@@ -648,11 +650,18 @@ impl App {
                 if archived_only && !chat.archived {
                     return false;
                 }
-                // Must have peer info to sync
-                self.resolve_peer_from_session(chat.id, &chat.kind, chat.access_hash)
+                true
+            })();
+            // Must have peer info to sync
+            if keep
+                && self
+                    .resolve_peer_from_session(chat.id, &chat.kind, chat.access_hash)
+                    .await
                     .is_some()
-            })
-            .collect();
+            {
+                chats_to_sync.push(chat);
+            }
+        }
 
         let total_chats = chats_to_sync.len();
         if total_chats == 0 {
@@ -678,7 +687,7 @@ impl App {
         let client = &self.tg.client;
         let mut dialogs = client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await.ok().flatten() {
-            let chat_id = dialog.peer().id().bare_id();
+            let chat_id = dialog.peer().id().bare_id_unchecked();
             if chat_ids_to_sync.contains(&chat_id) {
                 let unread = extract_unread_count(&dialog.raw);
                 unread_counts.insert(chat_id, unread);
@@ -791,7 +800,8 @@ impl App {
                         chat.id,
                         &chat.kind,
                         chat.access_hash,
-                    );
+                    )
+                    .await;
 
                     let peer_ref = match peer_ref {
                         Some(p) => p,
@@ -862,12 +872,15 @@ impl App {
                                     highest_msg_id = Some(msg_id);
                                 }
 
-                                let msg_ts = msg.date();
+                                let msg_ts = crate::tg::to_chrono(msg.date());
                                 if latest_ts.is_none() || msg_ts > latest_ts.unwrap() {
                                     latest_ts = Some(msg_ts);
                                 }
 
-                                let sender_id = msg.sender().map(|s| s.id().bare_id()).unwrap_or(0);
+                                let sender_id = msg
+                                    .sender()
+                                    .map(|s| s.id().bare_id_unchecked())
+                                    .unwrap_or(0);
                                 let from_me = msg.outgoing();
                                 let text = msg.text().to_string();
                                 let reply_to_id = msg.reply_to_message_id().map(|id| id as i64);
@@ -897,7 +910,7 @@ impl App {
                                     id: msg_id,
                                     sender_id,
                                     ts: msg_ts,
-                                    edit_ts: msg.edit_date(),
+                                    edit_ts: msg.edit_date().map(crate::tg::to_chrono),
                                     from_me,
                                     text,
                                     media_type,
@@ -1214,7 +1227,7 @@ impl App {
             }
             let peer = dialog.peer();
             let (kind, name, username, is_forum, access_hash) = peer_info(peer);
-            let id = peer.id().bare_id();
+            let id = peer.id().bare_id_unchecked();
 
             // Skip ignored chats.
             if should_ignore(id, &kind) {
@@ -1241,7 +1254,7 @@ impl App {
                 self.get_store()
                     .await?
                     .upsert_contact(
-                        user.bare_id(),
+                        user.id().bare_id_unchecked(),
                         user.username(),
                         user.first_name().unwrap_or(""),
                         user.last_name().unwrap_or(""),
@@ -1254,7 +1267,7 @@ impl App {
             let unread_count = extract_unread_count(&dialog.raw);
 
             // Fetch messages for this chat
-            let peer_ref = PeerRef::from(peer);
+            let peer_ref = crate::tg::peer_ref(peer).await?;
             let mut message_iter = client.iter_messages(peer_ref);
             let mut count = 0;
             let mut latest_ts: Option<DateTime<Utc>> = None;
@@ -1317,12 +1330,15 @@ impl App {
                     highest_msg_id = Some(msg_id);
                 }
 
-                let msg_ts = msg.date();
+                let msg_ts = crate::tg::to_chrono(msg.date());
                 if latest_ts.is_none() || msg_ts > latest_ts.unwrap() {
                     latest_ts = Some(msg_ts);
                 }
 
-                let sender_id = msg.sender().map(|s| s.id().bare_id()).unwrap_or(0);
+                let sender_id = msg
+                    .sender()
+                    .map(|s| s.id().bare_id_unchecked())
+                    .unwrap_or(0);
                 let from_me = msg.outgoing();
 
                 let text = msg.text().to_string();
@@ -1355,7 +1371,7 @@ impl App {
                         chat_id: id,
                         sender_id,
                         ts: msg_ts,
-                        edit_ts: msg.edit_date(),
+                        edit_ts: msg.edit_date().map(crate::tg::to_chrono),
                         from_me,
                         text: text.clone(),
                         media_type,
@@ -1542,7 +1558,7 @@ impl App {
                 }
 
                 let (kind, name, username, is_forum, access_hash) = peer_info(&peer);
-                let id = peer.id().bare_id();
+                let id = peer.id().bare_id_unchecked();
 
                 // Skip ignored chats.
                 if should_ignore(id, &kind) {
@@ -1569,7 +1585,7 @@ impl App {
                     self.get_store()
                         .await?
                         .upsert_contact(
-                            user.bare_id(),
+                            user.id().bare_id_unchecked(),
                             user.username(),
                             user.first_name().unwrap_or(""),
                             user.last_name().unwrap_or(""),
@@ -1579,7 +1595,7 @@ impl App {
                 }
 
                 // Fetch messages for this chat
-                let peer_ref = PeerRef::from(&peer);
+                let peer_ref = crate::tg::peer_ref(&peer).await?;
                 let mut message_iter = client.iter_messages(peer_ref);
                 let mut count = 0;
                 let mut latest_ts: Option<DateTime<Utc>> = None;
@@ -1643,12 +1659,15 @@ impl App {
                         highest_msg_id = Some(msg_id);
                     }
 
-                    let msg_ts = msg.date();
+                    let msg_ts = crate::tg::to_chrono(msg.date());
                     if latest_ts.is_none() || msg_ts > latest_ts.unwrap() {
                         latest_ts = Some(msg_ts);
                     }
 
-                    let sender_id = msg.sender().map(|s| s.id().bare_id()).unwrap_or(0);
+                    let sender_id = msg
+                        .sender()
+                        .map(|s| s.id().bare_id_unchecked())
+                        .unwrap_or(0);
                     let from_me = msg.outgoing();
 
                     let text = msg.text().to_string();
@@ -1678,7 +1697,7 @@ impl App {
                             chat_id: id,
                             sender_id,
                             ts: msg_ts,
-                            edit_ts: msg.edit_date(),
+                            edit_ts: msg.edit_date().map(crate::tg::to_chrono),
                             from_me,
                             text: text.clone(),
                             media_type,
@@ -1920,6 +1939,8 @@ impl App {
                         tl::enums::Chat::Forbidden(ch) => ch.id,
                         tl::enums::Chat::Channel(ch) => ch.id,
                         tl::enums::Chat::ChannelForbidden(ch) => ch.id,
+                        tl::enums::Chat::Community(ch) => ch.id,
+                        tl::enums::Chat::CommunityForbidden(ch) => ch.id,
                     };
                     (id, c)
                 })
@@ -1934,7 +1955,8 @@ impl App {
             for dialog in &dialogs {
                 let peer_tl = match dialog {
                     tl::enums::Dialog::Dialog(d) => &d.peer,
-                    tl::enums::Dialog::Folder(_) => continue, // Skip folder entries
+                    // Skip folder and community entries
+                    tl::enums::Dialog::Folder(_) | tl::enums::Dialog::Community(_) => continue,
                 };
 
                 // Get top_message for offset tracking
@@ -1955,7 +1977,10 @@ impl App {
                         last_peer_id = Some(u.user_id);
                         last_peer_kind = Some("user");
                         if let Some(user) = users_map.get(&u.user_id) {
-                            Peer::User(grammers_client::types::User::from_raw(user.clone()))
+                            Peer::User(grammers_client::peer::User::from_raw(
+                                &self.tg.client,
+                                user.clone(),
+                            ))
                         } else {
                             continue;
                         }
@@ -1964,7 +1989,10 @@ impl App {
                         last_peer_id = Some(c.chat_id);
                         last_peer_kind = Some("chat");
                         if let Some(chat) = chats_map.get(&c.chat_id) {
-                            Peer::Group(grammers_client::types::Group::from_raw(chat.clone()))
+                            Peer::Group(grammers_client::peer::Group::from_raw(
+                                &self.tg.client,
+                                chat.clone(),
+                            ))
                         } else {
                             continue;
                         }
@@ -1974,12 +2002,16 @@ impl App {
                         last_peer_kind = Some("channel");
                         if let Some(chat) = chats_map.get(&c.channel_id) {
                             match chat {
-                                tl::enums::Chat::Channel(ch) if ch.broadcast => Peer::Channel(
-                                    grammers_client::types::Channel::from_raw(chat.clone()),
-                                ),
+                                tl::enums::Chat::Channel(ch) if ch.broadcast => {
+                                    Peer::Channel(grammers_client::peer::Channel::from_raw(
+                                        &self.tg.client,
+                                        chat.clone(),
+                                    ))
+                                }
                                 tl::enums::Chat::Channel(_) => {
                                     // Megagroup (supergroup) - treat as Group
-                                    Peer::Group(grammers_client::types::Group::from_raw(
+                                    Peer::Group(grammers_client::peer::Group::from_raw(
+                                        &self.tg.client,
                                         chat.clone(),
                                     ))
                                 }
@@ -2026,7 +2058,7 @@ impl App {
 }
 
 /// Static version of resolve_peer_from_session for use in async tasks
-fn resolve_peer_from_session_static(
+async fn resolve_peer_from_session_static(
     session: &SqliteSession,
     chat_id: i64,
     kind: &str,
@@ -2035,11 +2067,11 @@ fn resolve_peer_from_session_static(
     // Try based on the known type first
     match kind {
         "channel" | "group" => {
-            let channel_peer_id = PeerId::channel(chat_id);
-            if let Some(info) = session.peer(channel_peer_id) {
+            let channel_peer_id = PeerId::channel_unchecked(chat_id);
+            if let Some(info) = session.peer(channel_peer_id).await.ok().flatten() {
                 return Some(PeerRef {
                     id: channel_peer_id,
-                    auth: info.auth(),
+                    auth: info.auth().unwrap_or_default(),
                 });
             }
             if let Some(hash) = stored_access_hash {
@@ -2050,11 +2082,11 @@ fn resolve_peer_from_session_static(
             }
         }
         "user" => {
-            let user_peer_id = PeerId::user(chat_id);
-            if let Some(info) = session.peer(user_peer_id) {
+            let user_peer_id = PeerId::user_unchecked(chat_id);
+            if let Some(info) = session.peer(user_peer_id).await.ok().flatten() {
                 return Some(PeerRef {
                     id: user_peer_id,
-                    auth: info.auth(),
+                    auth: info.auth().unwrap_or_default(),
                 });
             }
             if let Some(hash) = stored_access_hash {
@@ -2068,28 +2100,28 @@ fn resolve_peer_from_session_static(
     }
 
     // Fallback: try all peer types from session cache
-    let channel_peer_id = PeerId::channel(chat_id);
-    if let Some(info) = session.peer(channel_peer_id) {
+    let channel_peer_id = PeerId::channel_unchecked(chat_id);
+    if let Some(info) = session.peer(channel_peer_id).await.ok().flatten() {
         return Some(PeerRef {
             id: channel_peer_id,
-            auth: info.auth(),
+            auth: info.auth().unwrap_or_default(),
         });
     }
 
-    let user_peer_id = PeerId::user(chat_id);
-    if let Some(info) = session.peer(user_peer_id) {
+    let user_peer_id = PeerId::user_unchecked(chat_id);
+    if let Some(info) = session.peer(user_peer_id).await.ok().flatten() {
         return Some(PeerRef {
             id: user_peer_id,
-            auth: info.auth(),
+            auth: info.auth().unwrap_or_default(),
         });
     }
 
     if chat_id > 0 && chat_id <= 999999999999 {
-        let chat_peer_id = PeerId::chat(chat_id);
-        if let Some(info) = session.peer(chat_peer_id) {
+        let chat_peer_id = PeerId::chat_unchecked(chat_id);
+        if let Some(info) = session.peer(chat_peer_id).await.ok().flatten() {
             return Some(PeerRef {
                 id: chat_peer_id,
-                auth: info.auth(),
+                auth: info.auth().unwrap_or_default(),
             });
         }
         if stored_access_hash.is_some() {
@@ -2175,7 +2207,7 @@ async fn download_message_media_static(
 fn extract_unread_count(raw: &tl::enums::Dialog) -> i32 {
     match raw {
         tl::enums::Dialog::Dialog(d) => d.unread_count,
-        tl::enums::Dialog::Folder(_) => 0,
+        tl::enums::Dialog::Folder(_) | tl::enums::Dialog::Community(_) => 0,
     }
 }
 
@@ -2210,6 +2242,13 @@ fn peer_info(peer: &Peer) -> (String, String, Option<String>, bool, Option<i64>)
             let access_hash = channel.raw.access_hash;
             ("channel".to_string(), name, username, false, access_hash)
         }
+        Peer::Community(community) => (
+            "community".to_string(),
+            community.title().to_string(),
+            None,
+            false,
+            community.raw.access_hash,
+        ),
     }
 }
 

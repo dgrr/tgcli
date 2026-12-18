@@ -4,7 +4,7 @@ use crate::store::Store;
 use crate::Cli;
 use anyhow::Result;
 use clap::{ArgAction, Subcommand};
-use grammers_session::defs::{PeerAuth, PeerId, PeerRef};
+use grammers_session::types::{PeerAuth, PeerId, PeerRef};
 use grammers_session::Session;
 use grammers_tl_types as tl;
 use serde::Serialize;
@@ -229,8 +229,8 @@ fn format_user_status(status: &tl::enums::UserStatus) -> String {
     }
 }
 
-fn format_role(role: &grammers_client::types::Role) -> String {
-    use grammers_client::types::Role;
+fn format_role(role: &grammers_client::peer::Role) -> String {
+    use grammers_client::peer::Role;
     match role {
         Role::User(_) => "member".to_string(),
         Role::Creator(_) => "creator".to_string(),
@@ -361,25 +361,25 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
             let peer_ref = if let Some(ref username) = chat_username {
                 // Resolve via username
                 match app.tg.client.resolve_username(username).await? {
-                    Some(peer) => PeerRef::from(peer),
+                    Some(peer) => crate::tg::peer_ref(&peer).await?,
                     None => {
                         anyhow::bail!("Could not resolve username @{}. The username may not exist or may be misspelled.", username);
                     }
                 }
             } else {
                 // Try to get from session, fall back to trying different ID types
-                let channel_peer_id = PeerId::channel(*id);
+                let channel_peer_id = PeerId::channel_unchecked(*id);
                 let chat_peer_id = if *id > 0 && *id <= 999999999999 {
-                    Some(PeerId::chat(*id))
+                    Some(PeerId::chat_unchecked(*id))
                 } else {
                     None
                 };
 
                 // Check session for channel first
-                if let Some(info) = app.tg.session.peer(channel_peer_id) {
+                if let Some(info) = app.tg.session.peer(channel_peer_id).await.ok().flatten() {
                     PeerRef {
                         id: channel_peer_id,
-                        auth: info.auth(),
+                        auth: info.auth().unwrap_or_default(),
                     }
                 } else if let Some(chat_id) = chat_peer_id {
                     // Try as small group chat (no access_hash needed)
@@ -405,7 +405,7 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
             while let Some(participant) = participants.next().await? {
                 let user = &participant.user;
                 let member = MemberInfo {
-                    id: user.bare_id(),
+                    id: user.id().bare_id_unchecked(),
                     username: user.username().map(|s| s.to_string()),
                     first_name: user.first_name().map(|s| s.to_string()),
                     last_name: user.last_name().map(|s| s.to_string()),
@@ -861,7 +861,7 @@ async fn list_folder_chats(
     for dialog in &dialogs {
         let peer = match dialog {
             tl::enums::Dialog::Dialog(d) => &d.peer,
-            tl::enums::Dialog::Folder(_) => continue,
+            tl::enums::Dialog::Folder(_) | tl::enums::Dialog::Community(_) => continue,
         };
 
         let (id, name, username, kind) = match peer {
@@ -1103,32 +1103,32 @@ async fn batch_pin(cli: &Cli, chat_ids: &[i64], pin: bool, folder_id: i32) -> Re
 /// Resolve a chat ID to an InputPeer
 async fn resolve_chat_to_input_peer(app: &App, chat_id: i64) -> Result<tl::enums::InputPeer> {
     // First check session for channel
-    let channel_peer_id = PeerId::channel(chat_id);
-    if let Some(info) = app.tg.session.peer(channel_peer_id) {
+    let channel_peer_id = PeerId::channel_unchecked(chat_id);
+    if let Some(info) = app.tg.session.peer(channel_peer_id).await.ok().flatten() {
         let peer_ref = PeerRef {
             id: channel_peer_id,
-            auth: info.auth(),
+            auth: info.auth().unwrap_or_default(),
         };
         return Ok(peer_ref.into());
     }
 
     // Try as user
-    let user_peer_id = PeerId::user(chat_id);
-    if let Some(info) = app.tg.session.peer(user_peer_id) {
+    let user_peer_id = PeerId::user_unchecked(chat_id);
+    if let Some(info) = app.tg.session.peer(user_peer_id).await.ok().flatten() {
         let peer_ref = PeerRef {
             id: user_peer_id,
-            auth: info.auth(),
+            auth: info.auth().unwrap_or_default(),
         };
         return Ok(peer_ref.into());
     }
 
     // Try as small group chat
     if chat_id > 0 && chat_id <= 999999999999 {
-        let chat_peer_id = PeerId::chat(chat_id);
-        if let Some(info) = app.tg.session.peer(chat_peer_id) {
+        let chat_peer_id = PeerId::chat_unchecked(chat_id);
+        if let Some(info) = app.tg.session.peer(chat_peer_id).await.ok().flatten() {
             let peer_ref = PeerRef {
                 id: chat_peer_id,
-                auth: info.auth(),
+                auth: info.auth().unwrap_or_default(),
             };
             return Ok(peer_ref.into());
         }
@@ -1138,8 +1138,8 @@ async fn resolve_chat_to_input_peer(app: &App, chat_id: i64) -> Result<tl::enums
     let mut dialogs = app.tg.client.iter_dialogs();
     while let Some(dialog) = dialogs.next().await? {
         let peer = dialog.peer();
-        if peer.id().bare_id() == chat_id {
-            return Ok(PeerRef::from(peer).into());
+        if peer.id().bare_id_unchecked() == chat_id {
+            return Ok(crate::tg::peer_ref(peer).await?.into());
         }
     }
 

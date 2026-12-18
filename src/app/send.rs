@@ -4,10 +4,10 @@ use crate::store::UpsertMessageParams;
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
+use grammers_client::media::Attribute;
+use grammers_client::message::InputMessage;
 use grammers_client::parsers::{parse_html_message, parse_markdown_message};
-use grammers_client::types::Attribute;
-use grammers_client::InputMessage;
-use grammers_session::defs::PeerRef;
+use grammers_session::types::PeerRef;
 use grammers_tl_types as tl;
 use std::path::Path;
 use std::time::Duration;
@@ -124,6 +124,8 @@ impl App {
         let (message_text, entities) = apply_parse_mode(text, parse_mode);
 
         let request = tl::functions::messages::SendMessage {
+            rich_message: None,
+            schedule_repeat_period: None,
             no_webpage: true,
             silent: false,
             background: false,
@@ -175,6 +177,8 @@ impl App {
         let (message_text, entities) = apply_parse_mode(text, parse_mode);
 
         let request = tl::functions::messages::SendMessage {
+            rich_message: None,
+            schedule_repeat_period: None,
             no_webpage: true,
             silent: false,
             background: false,
@@ -186,6 +190,8 @@ impl App {
             peer: input_peer,
             reply_to: Some(
                 tl::types::InputReplyToMessage {
+                    poll_option: None,
+                    quote_rich: None,
                     reply_to_msg_id,
                     top_msg_id: None,
                     reply_to_peer_id: None,
@@ -260,6 +266,8 @@ impl App {
         let (message_text, entities) = apply_parse_mode(text, parse_mode);
 
         let request = tl::functions::messages::SendMessage {
+            rich_message: None,
+            schedule_repeat_period: None,
             no_webpage: true,
             silent: false,
             background: false,
@@ -271,6 +279,8 @@ impl App {
             peer: input_peer,
             reply_to: Some(
                 tl::types::InputReplyToMessage {
+                    poll_option: None,
+                    quote_rich: None,
                     reply_to_msg_id: topic_id,
                     top_msg_id: Some(topic_id),
                     reply_to_peer_id: None,
@@ -417,6 +427,8 @@ impl App {
         let input_peer: tl::enums::InputPeer = peer_ref.into();
 
         let request = tl::functions::messages::EditMessage {
+            rich_message: None,
+            schedule_repeat_period: None,
             no_webpage: true,
             invert_media: false,
             peer: input_peer,
@@ -461,6 +473,9 @@ impl App {
         let random_id: i64 = rand::random();
 
         let request = tl::functions::messages::ForwardMessages {
+            effect: None,
+            from_ephemeral: false,
+            schedule_repeat_period: None,
             silent: false,
             background: false,
             with_my_score: false,
@@ -858,8 +873,8 @@ impl App {
         let mut dialogs = self.tg.client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await? {
             let peer = dialog.peer();
-            if peer.id().bare_id() == chat_id {
-                return Ok(PeerRef::from(peer));
+            if peer.id().bare_id_unchecked() == chat_id {
+                return crate::tg::peer_ref(peer).await;
             }
         }
         anyhow::bail!(
@@ -931,7 +946,10 @@ impl App {
                 continue;
             }
 
-            let sender_id = msg.sender().map(|s| s.id().bare_id()).unwrap_or(0);
+            let sender_id = msg
+                .sender()
+                .map(|s| s.id().bare_id_unchecked())
+                .unwrap_or(0);
             let from_me = msg.outgoing();
             let text = msg.text().to_string();
             let reply_to_id = msg.reply_to_message_id().map(|id| id as i64);
@@ -943,8 +961,8 @@ impl App {
                     id: msg.id() as i64,
                     chat_id,
                     sender_id,
-                    ts: msg.date(),
-                    edit_ts: msg.edit_date(),
+                    ts: crate::tg::to_chrono(msg.date()),
+                    edit_ts: msg.edit_date().map(crate::tg::to_chrono),
                     from_me,
                     text,
                     media_type,
@@ -991,6 +1009,9 @@ impl App {
             .enumerate()
             .map(|(i, text)| {
                 tl::enums::PollAnswer::Answer(tl::types::PollAnswer {
+                    added_by: None,
+                    date: None,
+                    media: None,
                     text: tl::enums::TextWithEntities::Entities(tl::types::TextWithEntities {
                         text: text.clone(),
                         entities: vec![],
@@ -1014,19 +1035,30 @@ impl App {
             answers,
             close_period: None,
             close_date: None,
+            open_answers: false,
+            revoting_disabled: false,
+            shuffle_answers: false,
+            hide_results_until_close: false,
+            creator: false,
+            subscribers_only: false,
+            countries_iso2: None,
+            hash: 0,
         });
 
         // Create InputMediaPoll
-        let input_media = tl::enums::InputMedia::Poll(tl::types::InputMediaPoll {
+        let input_media = tl::enums::InputMedia::Poll(Box::new(tl::types::InputMediaPoll {
+            attached_media: None,
+            solution_media: None,
             poll,
             correct_answers: None,
             solution: None,
             solution_entities: None,
-        });
+        }));
 
         let random_id: i64 = rand::random();
 
         let request = tl::functions::messages::SendMedia {
+            schedule_repeat_period: None,
             silent: false,
             background: false,
             clear_draft: false,
@@ -1179,6 +1211,9 @@ impl App {
         let user_peer = self.resolve_user_input_peer(user_id).await?;
 
         let banned_rights = tl::types::ChatBannedRights {
+            edit_rank: false,
+            manage_linked_peers: false,
+            send_reactions: false,
             view_messages: true,
             send_messages: true,
             send_media: true,
@@ -1223,6 +1258,9 @@ impl App {
 
         // Kick = ban then immediately unban
         let banned_rights = tl::types::ChatBannedRights {
+            edit_rank: false,
+            manage_linked_peers: false,
+            send_reactions: false,
             view_messages: true,
             send_messages: true,
             send_media: true,
@@ -1259,6 +1297,9 @@ impl App {
 
         // Now unban so they can rejoin
         let unbanned_rights = tl::types::ChatBannedRights {
+            edit_rank: false,
+            manage_linked_peers: false,
+            send_reactions: false,
             view_messages: false,
             send_messages: false,
             send_media: false,
@@ -1306,6 +1347,9 @@ impl App {
         let user_peer = self.resolve_user_input_peer(user_id).await?;
 
         let unbanned_rights = tl::types::ChatBannedRights {
+            edit_rank: false,
+            manage_linked_peers: false,
+            send_reactions: false,
             view_messages: false,
             send_messages: false,
             send_media: false,
@@ -1355,6 +1399,9 @@ impl App {
 
         // Grant typical moderator permissions
         let admin_rights = tl::types::ChatAdminRights {
+            manage_linked_peers: false,
+            manage_ranks: false,
+            manage_welcome_messages: false,
             change_info: false,
             post_messages: false,
             edit_messages: false,
@@ -1377,7 +1424,7 @@ impl App {
             channel: channel_peer,
             user_id: user_peer,
             admin_rights: tl::enums::ChatAdminRights::Rights(admin_rights),
-            rank: title.unwrap_or("Admin").to_string(),
+            rank: Some(title.unwrap_or("Admin").to_string()),
         };
 
         self.tg.client.invoke(&request).await.context(format!(
@@ -1395,6 +1442,9 @@ impl App {
 
         // Remove all admin rights
         let admin_rights = tl::types::ChatAdminRights {
+            manage_linked_peers: false,
+            manage_ranks: false,
+            manage_welcome_messages: false,
             change_info: false,
             post_messages: false,
             edit_messages: false,
@@ -1417,7 +1467,7 @@ impl App {
             channel: channel_peer,
             user_id: user_peer,
             admin_rights: tl::enums::ChatAdminRights::Rights(admin_rights),
-            rank: String::new(),
+            rank: None,
         };
 
         self.tg.client.invoke(&request).await.context(format!(
@@ -1434,8 +1484,8 @@ impl App {
         let mut dialogs = self.tg.client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await? {
             let peer = dialog.peer();
-            if peer.id().bare_id() == chat_id {
-                let peer_ref = PeerRef::from(peer);
+            if peer.id().bare_id_unchecked() == chat_id {
+                let peer_ref = crate::tg::peer_ref(peer).await?;
                 if let tl::enums::InputPeer::Channel(ch) = tl::enums::InputPeer::from(peer_ref) {
                     return Ok(tl::enums::InputChannel::Channel(tl::types::InputChannel {
                         channel_id: ch.channel_id,
@@ -1457,8 +1507,8 @@ impl App {
         let mut dialogs = self.tg.client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await? {
             let peer = dialog.peer();
-            if peer.id().bare_id() == user_id {
-                let peer_ref = PeerRef::from(peer);
+            if peer.id().bare_id_unchecked() == user_id {
+                let peer_ref = crate::tg::peer_ref(peer).await?;
                 if let tl::enums::InputPeer::User(u) = tl::enums::InputPeer::from(peer_ref) {
                     return Ok(tl::enums::InputUser::User(tl::types::InputUser {
                         user_id: u.user_id,
@@ -1478,6 +1528,8 @@ impl App {
     /// Returns a list of matching chats (users, groups, channels).
     pub async fn search_chats(&self, query: &str, limit: usize) -> Result<Vec<SearchChatResult>> {
         let request = tl::functions::contacts::Search {
+            bots: false,
+            broadcasts: false,
             q: query.to_string(),
             limit: limit as i32,
         };
@@ -1547,8 +1599,8 @@ impl App {
         let mut dialogs = self.tg.client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await? {
             let peer = dialog.peer();
-            if peer.id().bare_id() == user_id {
-                let peer_ref = PeerRef::from(peer);
+            if peer.id().bare_id_unchecked() == user_id {
+                let peer_ref = crate::tg::peer_ref(peer).await?;
                 return Ok(tl::enums::InputPeer::from(peer_ref));
             }
         }
@@ -1581,15 +1633,18 @@ impl App {
                 }
                 count += 1;
 
-                let sender_id = msg.sender().map(|s| s.id().bare_id()).unwrap_or(0);
+                let sender_id = msg
+                    .sender()
+                    .map(|s| s.id().bare_id_unchecked())
+                    .unwrap_or(0);
                 let from_me = msg.outgoing();
 
                 results.push(crate::store::Message {
                     id: msg.id() as i64,
                     chat_id: cid,
                     sender_id,
-                    ts: msg.date(),
-                    edit_ts: msg.edit_date(),
+                    ts: crate::tg::to_chrono(msg.date()),
+                    edit_ts: msg.edit_date().map(crate::tg::to_chrono),
                     from_me,
                     text: msg.text().to_string(),
                     media_type: msg.media().map(|_| "media".to_string()),
@@ -1610,16 +1665,19 @@ impl App {
                 }
                 count += 1;
 
-                let sender_id = msg.sender().map(|s| s.id().bare_id()).unwrap_or(0);
+                let sender_id = msg
+                    .sender()
+                    .map(|s| s.id().bare_id_unchecked())
+                    .unwrap_or(0);
                 let from_me = msg.outgoing();
-                let msg_chat_id = msg.peer_id().bare_id();
+                let msg_chat_id = msg.peer_id().bare_id_unchecked();
 
                 results.push(crate::store::Message {
                     id: msg.id() as i64,
                     chat_id: msg_chat_id,
                     sender_id,
-                    ts: msg.date(),
-                    edit_ts: msg.edit_date(),
+                    ts: crate::tg::to_chrono(msg.date()),
+                    edit_ts: msg.edit_date().map(crate::tg::to_chrono),
                     from_me,
                     text: msg.text().to_string(),
                     media_type: msg.media().map(|_| "media".to_string()),
@@ -1798,7 +1856,7 @@ impl App {
             let hash = extract_invite_hash(invite_link)?;
 
             let request = tl::functions::messages::ImportChatInvite { hash };
-            let updates = self
+            let result = self
                 .tg
                 .client
                 .invoke(&request)
@@ -1806,7 +1864,14 @@ impl App {
                 .context("Failed to join chat via invite link")?;
 
             // Extract chat info from updates
-            extract_chat_from_updates(&updates)
+            match result {
+                tl::enums::messages::ChatInviteJoinResult::Ok(ok) => {
+                    extract_chat_from_updates(&ok.updates)
+                }
+                tl::enums::messages::ChatInviteJoinResult::WebView(_) => anyhow::bail!(
+                    "This invite needs confirmation in a Telegram app (bot web view); join it there"
+                ),
+            }
         } else if let Some(uname) = username {
             // Strip @ if present
             let clean_username = uname.trim_start_matches('@');
@@ -1823,7 +1888,7 @@ impl App {
                 peer.ok_or_else(|| anyhow::anyhow!("Username '{}' not found", clean_username))?;
 
             // Join the chat
-            let peer_ref = PeerRef::from(&peer);
+            let peer_ref = crate::tg::peer_ref(&peer).await?;
             let input_peer: tl::enums::InputPeer = peer_ref.into();
 
             // Determine if it's a channel/supergroup or a basic chat
@@ -1850,17 +1915,20 @@ impl App {
 
             // Return info about the joined chat
             let (kind, name) = match &peer {
-                grammers_client::types::Peer::Channel(ch) => {
+                grammers_client::peer::Peer::Channel(ch) => {
                     ("channel".to_string(), ch.title().to_string())
                 }
-                grammers_client::types::Peer::Group(g) => {
+                grammers_client::peer::Peer::Group(g) => {
                     ("group".to_string(), g.title().unwrap_or("").to_string())
                 }
-                grammers_client::types::Peer::User(u) => ("user".to_string(), u.full_name()),
+                grammers_client::peer::Peer::User(u) => ("user".to_string(), u.full_name()),
+                grammers_client::peer::Peer::Community(c) => {
+                    ("community".to_string(), c.title().to_string())
+                }
             };
 
             Ok(JoinChatResult {
-                id: peer.id().bare_id(),
+                id: peer.id().bare_id_unchecked(),
                 kind,
                 name,
             })
@@ -2050,7 +2118,6 @@ impl App {
         msg_id: i64,
         output_path: Option<&str>,
     ) -> Result<DownloadResult> {
-        use grammers_client::types::Downloadable;
         use std::io::Write;
 
         let peer_ref = self.resolve_peer_ref(chat_id).await?;
@@ -2234,6 +2301,7 @@ impl App {
         let input_peer: tl::enums::InputPeer = peer_ref.into();
 
         let request = tl::functions::messages::SaveDraft {
+            rich_message: None,
             no_webpage: false,
             invert_media: false,
             reply_to: None,
@@ -2323,15 +2391,14 @@ fn extract_chat_from_updates(updates: &tl::enums::Updates) -> Result<JoinChatRes
 }
 
 /// Get filename and extension for media
-fn get_media_filename(media: &grammers_client::types::Media, msg_id: i64) -> (String, String) {
-    use grammers_client::types::Media;
+fn get_media_filename(media: &grammers_client::media::Media, msg_id: i64) -> (String, String) {
+    use grammers_client::media::Media;
 
     match media {
         Media::Photo(_) => (format!("photo_{}", msg_id), "jpg".to_string()),
         Media::Document(doc) => {
             // Try to get original filename
-            if !doc.name().is_empty() {
-                let name = doc.name();
+            if let Some(name) = doc.name().filter(|n| !n.is_empty()) {
                 if let Some(pos) = name.rfind('.') {
                     return (name[..pos].to_string(), name[pos + 1..].to_string());
                 }
@@ -2400,8 +2467,8 @@ fn media_mime_to_ext(mime: &str) -> String {
 }
 
 /// Get media type string from Media enum
-fn get_media_type(media: &grammers_client::types::Media) -> String {
-    use grammers_client::types::Media;
+fn get_media_type(media: &grammers_client::media::Media) -> String {
+    use grammers_client::media::Media;
 
     match media {
         Media::Photo(_) => "photo".to_string(),

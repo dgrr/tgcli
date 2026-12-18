@@ -161,7 +161,7 @@ async fn fetch_messages_from_api(
     let max_count = limit.unwrap_or(usize::MAX);
 
     while let Some(msg) = message_iter.next().await? {
-        let msg_ts = msg.date();
+        let msg_ts = crate::tg::to_chrono(msg.date());
 
         // Apply date filters
         if let Some(ref since_ts) = since {
@@ -176,7 +176,10 @@ async fn fetch_messages_from_api(
             }
         }
 
-        let sender_id = msg.sender().map(|s| s.id().bare_id()).unwrap_or(0);
+        let sender_id = msg
+            .sender()
+            .map(|s| s.id().bare_id_unchecked())
+            .unwrap_or(0);
         let from_me = msg.outgoing();
 
         messages.push(ExportMessage {
@@ -185,7 +188,10 @@ async fn fetch_messages_from_api(
             sender_id,
             from_me,
             ts: msg_ts.to_rfc3339(),
-            edit_ts: msg.edit_date().map(|t| t.to_rfc3339()),
+            edit_ts: msg
+                .edit_date()
+                .map(crate::tg::to_chrono)
+                .map(|t| t.to_rfc3339()),
             text: msg.text().to_string(),
             media_type: msg.media().map(|_| "media".to_string()),
             reply_to_id: msg.reply_to_message_id().map(|id| id as i64),
@@ -489,14 +495,12 @@ fn parse_date(s: &str) -> Result<DateTime<Utc>> {
     )
 }
 
-async fn resolve_peer_ref(app: &App, chat_id: i64) -> Result<grammers_session::defs::PeerRef> {
-    use grammers_session::defs::PeerRef;
-
+async fn resolve_peer_ref(app: &App, chat_id: i64) -> Result<grammers_session::types::PeerRef> {
     let mut dialogs = app.tg.client.iter_dialogs();
     while let Some(dialog) = dialogs.next().await? {
         let peer = dialog.peer();
-        if peer.id().bare_id() == chat_id {
-            return Ok(PeerRef::from(peer));
+        if peer.id().bare_id_unchecked() == chat_id {
+            return crate::tg::peer_ref(peer).await;
         }
     }
     anyhow::bail!(

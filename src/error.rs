@@ -205,7 +205,7 @@ pub fn friendly_rpc_message(err: &InvocationError) -> Option<String> {
         InvocationError::Io(_) => {
             Some("Network error. Check your internet connection and try again.".into())
         }
-        InvocationError::Dropped => Some("Request was cancelled. Please try again.".into()),
+        InvocationError::Dropped(_) => Some("Request was cancelled. Please try again.".into()),
         InvocationError::InvalidDc => Some(
             "Invalid datacenter. Your session may be corrupted. Try `tgcli auth` again.".into(),
         ),

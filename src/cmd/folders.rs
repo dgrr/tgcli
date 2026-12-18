@@ -4,7 +4,7 @@ use crate::out::markdown::{format_folder_chats, format_folders, FolderChatMd, Fo
 use crate::Cli;
 use anyhow::Result;
 use clap::Subcommand;
-use grammers_session::defs::{PeerId, PeerRef};
+use grammers_session::types::{PeerId, PeerRef};
 use grammers_session::Session;
 use grammers_tl_types as tl;
 use serde::Serialize;
@@ -803,32 +803,32 @@ async fn resolve_chat_to_input_peer(app: &App, chat_id: i64) -> Result<tl::enums
     let chat: Option<crate::store::Chat> = app.get_store().await?.get_chat(chat_id).await?;
 
     // Try to find via session
-    let channel_peer_id = PeerId::channel(chat_id);
-    if let Some(info) = app.tg.session.peer(channel_peer_id) {
+    let channel_peer_id = PeerId::channel_unchecked(chat_id);
+    if let Some(info) = app.tg.session.peer(channel_peer_id).await.ok().flatten() {
         let peer_ref = PeerRef {
             id: channel_peer_id,
-            auth: info.auth(),
+            auth: info.auth().unwrap_or_default(),
         };
         return Ok(peer_ref.into());
     }
 
     // Try as user
-    let user_peer_id = PeerId::user(chat_id);
-    if let Some(info) = app.tg.session.peer(user_peer_id) {
+    let user_peer_id = PeerId::user_unchecked(chat_id);
+    if let Some(info) = app.tg.session.peer(user_peer_id).await.ok().flatten() {
         let peer_ref = PeerRef {
             id: user_peer_id,
-            auth: info.auth(),
+            auth: info.auth().unwrap_or_default(),
         };
         return Ok(peer_ref.into());
     }
 
     // Try as small group chat
     if chat_id > 0 && chat_id <= 999999999999 {
-        let chat_peer_id = PeerId::chat(chat_id);
-        if let Some(info) = app.tg.session.peer(chat_peer_id) {
+        let chat_peer_id = PeerId::chat_unchecked(chat_id);
+        if let Some(info) = app.tg.session.peer(chat_peer_id).await.ok().flatten() {
             let peer_ref = PeerRef {
                 id: chat_peer_id,
-                auth: info.auth(),
+                auth: info.auth().unwrap_or_default(),
             };
             return Ok(peer_ref.into());
         }
@@ -839,8 +839,8 @@ async fn resolve_chat_to_input_peer(app: &App, chat_id: i64) -> Result<tl::enums
         let mut dialogs = app.tg.client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await? {
             let peer = dialog.peer();
-            if peer.id().bare_id() == chat_id {
-                return Ok(PeerRef::from(peer).into());
+            if peer.id().bare_id_unchecked() == chat_id {
+                return Ok(crate::tg::peer_ref(peer).await?.into());
             }
         }
     }
