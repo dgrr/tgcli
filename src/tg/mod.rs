@@ -1,13 +1,18 @@
 use anyhow::{Context, Result};
 use grammers_client::Client;
-use grammers_mtsender::SenderPool;
+use grammers_mtsender::{ConnectionParams, SenderPool};
 use grammers_session::storages::SqliteSession;
 use grammers_session::updates::UpdatesLike;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
 pub const API_ID: i32 = 32529142;
 pub const API_HASH: &str = "cf7543485b4c077f67423f57fe42911f";
+
+/// Updates buffered before grammers starts dropping them. The default (100)
+/// is too small for the daemon during bursts, such as after a reconnect.
+const UPDATES_CAPACITY: NonZeroUsize = NonZeroUsize::new(10_000).expect("non-zero literal");
 
 /// A connected Telegram client with its pool runner handle.
 pub struct TgClient {
@@ -34,7 +39,14 @@ impl TgClient {
             runner,
             updates,
             handle,
-        } = SenderPool::new(Arc::clone(&session), API_ID);
+        } = SenderPool::with_configuration(
+            Arc::clone(&session),
+            API_ID,
+            ConnectionParams {
+                updates_channel_capacity: UPDATES_CAPACITY,
+                ..Default::default()
+            },
+        );
         let client = Client::new(handle);
 
         let pool_handle = tokio::spawn(async move {
