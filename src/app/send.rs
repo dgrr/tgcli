@@ -1224,6 +1224,29 @@ impl App {
         Ok(())
     }
 
+    /// Add a user to a supergroup or channel.
+    pub async fn add_user(&self, chat_id: i64, user_id: i64) -> Result<()> {
+        let channel = self.resolve_channel_input(chat_id).await?;
+        let user = match self.resolve_user_input_peer(user_id).await? {
+            tl::enums::InputPeer::User(u) => tl::enums::InputUser::User(tl::types::InputUser {
+                user_id: u.user_id,
+                access_hash: u.access_hash,
+            }),
+            _ => anyhow::bail!("{} is not a user", user_id),
+        };
+
+        let request = tl::functions::channels::InviteToChannel {
+            channel,
+            users: vec![user],
+        };
+        self.tg
+            .client
+            .invoke(&request)
+            .await
+            .with_context(|| format!("Failed to add user {} to chat {}", user_id, chat_id))?;
+        Ok(())
+    }
+
     /// Kick a user from a group or channel (they can rejoin).
     pub async fn kick_user(&self, chat_id: i64, user_id: i64) -> Result<()> {
         let channel_peer = self.resolve_channel_input(chat_id).await?;

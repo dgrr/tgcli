@@ -46,7 +46,10 @@ const CHATS: Groups = &[
             "delete",
         ],
     ),
-    ("Membership", &["create", "join", "leave", "invite-link"]),
+    (
+        "Membership",
+        &["create", "join", "leave", "add", "invite-link"],
+    ),
     ("Moderation", &["ban", "kick", "unban", "promote", "demote"]),
 ];
 

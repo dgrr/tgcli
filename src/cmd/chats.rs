@@ -97,6 +97,15 @@ pub enum ChatsCommand {
         #[arg(long, default_value = "forever")]
         duration: String,
     },
+    /// Add a user to a supergroup/channel
+    Add {
+        /// Chat ID (supergroup or channel); also takes @username or exact name
+        #[arg(long)]
+        chat: i64,
+        /// User ID to add; also takes @username or exact name
+        #[arg(long)]
+        user: i64,
+    },
     /// Kick a user from a group/channel (they can rejoin)
     Kick {
         /// Chat ID (group or channel); also takes @username or exact name
@@ -501,6 +510,20 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
                     format!("until {}", dt)
                 };
                 println!("Banned user {} from chat {} ({})", user, chat, duration_str);
+            }
+        }
+        ChatsCommand::Add { chat, user } => {
+            let app = App::new(cli).await?;
+            app.add_user(*chat, *user).await?;
+
+            if cli.output.is_json() {
+                out::write_json(&serde_json::json!({
+                    "action": "add",
+                    "chat_id": chat,
+                    "user_id": user,
+                }))?;
+            } else {
+                println!("Added user {} to chat {}", user, chat);
             }
         }
         ChatsCommand::Kick { chat, user } => {

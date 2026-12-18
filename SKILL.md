@@ -127,7 +127,7 @@ tgcli chats create --name "Project Alpha" --type group
 tgcli chats join --link https://t.me/+AbCdEf   # or --username somechannel
 tgcli chats leave --chat "Old Group"
 tgcli chats invite-link --chat "Project Alpha"
-tgcli chats ban --chat "Project Alpha" --user @spammer   # also kick, unban, promote, demote
+tgcli chats ban --chat "Project Alpha" --user @spammer   # also add, kick, unban, promote, demote
 tgcli chats delete <CHAT_ID>               # local database only
 tgcli folders create --name Work
 tgcli folders add --chat "Project Alpha" --folder 3
