@@ -36,18 +36,18 @@ pub enum Command {
     /// Run persistent daemon for real-time message sync
     Daemon(daemon::DaemonArgs),
 
-    /// Manage daemon as a background service (install/start/stop)
+    /// Run the daemon as a background service
     DaemonService(daemon_service::DaemonServiceArgs),
     /// Clear local database (keeps session)
     Clear(clear::ClearArgs),
     /// Wipe local database file (keeps session)
     Wipe(wipe::WipeArgs),
-    /// List and show chats
+    /// Browse, organize and moderate chats
     Chats {
         #[command(subcommand)]
         cmd: chats::ChatsCommand,
     },
-    /// List, search, and show messages
+    /// Read, search, edit and delete messages
     Messages {
         #[command(subcommand)]
         cmd: messages::MessagesCommand,
@@ -100,7 +100,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: drafts::DraftsCommand,
     },
-    /// Print or install the agent skill that teaches coding agents to use tgcli
+    /// Print or install the guide for coding agents
     Skill {
         #[command(subcommand)]
         cmd: skill::SkillCommand,

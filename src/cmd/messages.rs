@@ -61,7 +61,7 @@ pub enum MessagesCommand {
         #[arg(long)]
         stream: bool,
     },
-    /// Search messages (FTS5 for local, Telegram API for global)
+    /// Search messages (local, or on Telegram with --global)
     Search {
         /// Search query
         query: String,

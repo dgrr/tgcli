@@ -1,35 +1,39 @@
 mod app;
 mod cmd;
 mod error;
+mod help;
 mod out;
 mod peer_args;
 mod shutdown;
 mod store;
 mod tg;
 
-use clap::Parser;
+use clap::{FromArgMatches, Parser};
 
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "tgcli",
     version,
     about = "Telegram CLI (pure Rust, no TDLib)",
-    after_help = "Peer flags (--chat, --to, --user, --from, --ignore) take a numeric ID, an @username \
-                  or an exact chat name from the local store.\n\
-                  Agents: run `tgcli skill show` for a usage guide, `tgcli skill install` to install it."
+    after_help = "Notes\n  \
+                  --chat, --to, --user, --from and --ignore take an ID, @username or chat name.\n  \
+                  TGCLI_STORE and TGCLI_OUTPUT set the defaults for --store and --output.\n  \
+                  Agents: `tgcli skill show` prints a guide, `tgcli skill install` installs it."
 )]
 pub struct Cli {
     /// Store directory
-    #[arg(long, global = true, env = "TGCLI_STORE", default_value = DEFAULT_STORE)]
+    #[arg(long, global = true, env = "TGCLI_STORE", default_value = DEFAULT_STORE, hide_env = true)]
     pub store: String,
 
-    /// Output format
+    /// text, json, markdown or none
     #[arg(
         long,
         global = true,
         value_enum,
         env = "TGCLI_OUTPUT",
-        default_value = "text"
+        default_value = "text",
+        hide_possible_values = true,
+        hide_env = true
     )]
     pub output: out::OutputMode,
 
@@ -96,7 +100,8 @@ async fn main() {
         Ok(args) => args,
         Err(e) => report_error(&e, json_errors),
     };
-    let mut cli = Cli::parse_from(args);
+    let matches = help::command().get_matches_from(args);
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if cli.json {
         cli.output = out::OutputMode::Json;
     }
