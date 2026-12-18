@@ -99,10 +99,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg.id() as i64)
     }
@@ -242,10 +239,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg_id)
     }
@@ -333,10 +327,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg_id)
     }
@@ -604,10 +595,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg.id() as i64)
     }
@@ -651,10 +639,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg.id() as i64)
     }
@@ -710,10 +695,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg.id() as i64)
     }
@@ -761,10 +743,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg.id() as i64)
     }
@@ -818,10 +797,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg.id() as i64)
     }
@@ -1109,10 +1085,7 @@ impl App {
             .await?;
 
         // Update chat's last_message_ts
-        self.get_store()
-            .await?
-            .upsert_chat(chat_id, "user", "", None, Some(now), false, None, false)
-            .await?;
+        self.get_store().await?.touch_chat(chat_id, now).await?;
 
         Ok(msg_id)
     }

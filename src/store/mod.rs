@@ -411,6 +411,21 @@ impl Store {
         Ok(())
     }
 
+    /// Move a known chat's `last_message_ts` forward after we sent to it.
+    ///
+    /// Leaves kind, name and the archived flag alone, so sending to a group
+    /// does not turn it into a user chat. Unknown chats are left for sync.
+    pub async fn touch_chat(&self, id: i64, ts: DateTime<Utc>) -> Result<()> {
+        let conn = self.get_conn().await?;
+        conn.execute(
+            "UPDATE chats SET last_message_ts = ?2
+             WHERE id = ?1 AND (last_message_ts IS NULL OR last_message_ts < ?2)",
+            (id, ts.to_rfc3339()),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn list_chats(
         &self,
         query: Option<&str>,
@@ -1368,6 +1383,30 @@ mod tests {
             })
             .await?;
         assert_eq!(listed.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn touch_chat_keeps_kind_and_archived() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().to_string_lossy()).await?;
+        store
+            .upsert_chat(42, "channel", "Team", None, None, false, Some(9), true)
+            .await?;
+
+        let now = Utc::now();
+        store.touch_chat(42, now).await?;
+        store.touch_chat(43, now).await?;
+
+        let chat = store.get_chat(42).await?.expect("chat 42 was inserted");
+        assert_eq!(chat.kind, "channel");
+        assert!(chat.archived);
+        assert_eq!(chat.access_hash, Some(9));
+        assert_eq!(
+            chat.last_message_ts.map(|t| t.timestamp()),
+            Some(now.timestamp())
+        );
+        assert!(store.get_chat(43).await?.is_none());
         Ok(())
     }
 }
