@@ -64,6 +64,8 @@ tgcli send --to @alice --message "Hello!"
 tgcli messages download --chat @alice --id <msg_id>
 ```
 
+tgcli logs in through a shared, built-in Telegram app. For anything long running, create your own at https://my.telegram.org and set `TGCLI_API_ID` and `TGCLI_API_HASH` (both, before `tgcli auth`).
+
 ## Sync Behavior
 
 - **First run**: Fetches all chats + last 50 messages per chat (configurable with `--messages-per-chat`)

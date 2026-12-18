@@ -7,8 +7,38 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-pub const API_ID: i32 = 32529142;
-pub const API_HASH: &str = "cf7543485b4c077f67423f57fe42911f";
+/// Built-in app credentials, used when TGCLI_API_ID/TGCLI_API_HASH are unset.
+const DEFAULT_API_ID: i32 = 32529142;
+const DEFAULT_API_HASH: &str = "cf7543485b4c077f67423f57fe42911f";
+
+/// Telegram app credentials (from https://my.telegram.org).
+pub struct ApiCredentials {
+    pub id: i32,
+    pub hash: String,
+}
+
+impl ApiCredentials {
+    /// Read TGCLI_API_ID and TGCLI_API_HASH, falling back to the built-in app.
+    /// Both must be set together.
+    pub fn from_env() -> Result<Self> {
+        let id = std::env::var("TGCLI_API_ID").ok();
+        let hash = std::env::var("TGCLI_API_HASH").ok();
+        match (id, hash) {
+            (None, None) => Ok(Self {
+                id: DEFAULT_API_ID,
+                hash: DEFAULT_API_HASH.to_string(),
+            }),
+            (Some(id), Some(hash)) => Ok(Self {
+                id: id
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("TGCLI_API_ID is not a number: '{}'", id))?,
+                hash: hash.trim().to_string(),
+            }),
+            _ => anyhow::bail!("Set both TGCLI_API_ID and TGCLI_API_HASH, or neither"),
+        }
+    }
+}
 
 /// Updates buffered before grammers starts dropping them. The default (100)
 /// is too small for the daemon during bursts, such as after a reconnect.
@@ -41,7 +71,7 @@ impl TgClient {
             handle,
         } = SenderPool::with_configuration(
             Arc::clone(&session),
-            API_ID,
+            ApiCredentials::from_env()?.id,
             ConnectionParams {
                 updates_channel_capacity: UPDATES_CAPACITY,
                 ..Default::default()

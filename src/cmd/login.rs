@@ -123,10 +123,11 @@ pub async fn start(cli: &Cli, phone: &str) -> Result<()> {
     let app = App::new_unauthed(cli).await?;
     fail_if_logged_in(&app).await?;
 
+    let creds = tg::ApiCredentials::from_env()?;
     let request = tl::functions::auth::SendCode {
         phone_number: phone.to_string(),
-        api_id: tg::API_ID,
-        api_hash: tg::API_HASH.to_string(),
+        api_id: creds.id,
+        api_hash: creds.hash,
         settings: tl::types::CodeSettings {
             allow_flashcall: false,
             current_number: false,
