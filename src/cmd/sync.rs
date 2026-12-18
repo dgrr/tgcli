@@ -122,11 +122,13 @@ fn build_sync_options(common: &CommonSyncArgs) -> crate::app::sync::SyncOptions 
 }
 
 fn print_sync_result(
+    cli: &Cli,
     common: &CommonSyncArgs,
     result: &crate::app::sync::SyncResult,
     mode_str: &str,
 ) {
-    if common.output.is_json() {
+    // The global --json shorthand asks for the JSON summary only.
+    if cli.json || common.output.is_json() {
         out::write_json(&serde_json::json!({
             "synced": true,
             "messages_stored": result.messages_stored,
@@ -223,7 +225,7 @@ pub async fn run(cli: &Cli, args: &SyncArgs) -> Result<()> {
             let mut app = App::new(cli).await?;
             let opts = build_sync_options(common);
             let result = app.sync_chats(opts).await?;
-            print_sync_result(common, &result, "chats-only");
+            print_sync_result(cli, common, &result, "chats-only");
         }
         Some(SyncCommand::Msgs { common, chat }) => {
             // Sync messages only from local chats (uses stored access_hash, no iter_dialogs)
@@ -231,14 +233,15 @@ pub async fn run(cli: &Cli, args: &SyncArgs) -> Result<()> {
             let mut opts = build_sync_options(common);
             opts.chat_filter = *chat;
             let result = app.sync_msgs(opts).await?;
-            print_sync_result(common, &result, "msgs-only");
+            print_sync_result(cli, common, &result, "msgs-only");
         }
         None => {
             // Default: sync both chats and messages
+            let common = &args.common;
             let mut app = App::new(cli).await?;
-            let opts = build_sync_options(&args.common);
+            let opts = build_sync_options(common);
             let result = app.sync(opts).await?;
-            print_sync_result(&args.common, &result, "incremental");
+            print_sync_result(cli, common, &result, "incremental");
         }
     }
 

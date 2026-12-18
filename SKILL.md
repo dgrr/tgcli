@@ -28,14 +28,15 @@ anything that sends or changes something.
 - Use `--json` when you need IDs or fields. Use `--output markdown` when you
   only need to read text; it is shorter.
 - Errors go to stderr. With `--json` they are one line:
-  `{"error":"...","exit_code":1}`. Exit codes: 0 ok, 1 error, 2 bad arguments,
-  3 not authenticated.
+  `{"error":"...","exit_code":1}`. Exit codes: 0 ok, 1 error, 2 bad arguments
+  (plain-text usage message), 3 not authenticated.
 
 ## Naming chats and people
 
 `--chat`, `--to`, `--user`, `--from` and `--ignore` take any of:
 
-- a numeric ID: `--chat -1001234567890`
+- a numeric ID: `--chat 1234567890` (marked IDs such as `-1001234567890`
+  from other Telegram tools also work)
 - an `@username`: `--to @alice`
 - an exact chat or contact name (case-insensitive): `--chat "Project Alpha"`
 
@@ -122,7 +123,8 @@ tgcli drafts clear --chat @alice
 
 ```bash
 tgcli sync                       # incremental sync of chats and recent messages
-tgcli sync --quiet               # print only "Sync complete"
+tgcli sync --quiet               # one summary line on stderr
+tgcli sync --json                # summary as JSON
 tgcli sync chats                 # chat list only
 tgcli sync msgs --chat @alice    # messages for chats already in the database
 tgcli sync --download-media      # also save media under <store>/media

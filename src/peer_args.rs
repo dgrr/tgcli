@@ -2,7 +2,9 @@
 //! `@username` or an exact chat name as well as a numeric ID.
 //!
 //! Clap parses these flags as `i64`, so names are swapped for IDs in argv
-//! before parsing, using the local store. Numeric values pass through as-is.
+//! before parsing, using the local store. Marked IDs from the Bot API and
+//! other clients (`-100…` for channels, `-…` for groups) become the bare
+//! positive IDs the store uses. Positive IDs pass through as-is.
 
 use crate::store::{PeerMatch, Store};
 use anyhow::{bail, Result};
@@ -14,13 +16,37 @@ const PEER_FLAGS: &[&str] = &["--chat", "--to", "--user", "--from", "--ignore"];
 struct Slot {
     index: usize,
     flag: &'static str,
-    value: String,
+    value: Value,
     /// True for the `--flag=value` form.
     inline: bool,
 }
 
-fn needs_lookup(value: &str) -> bool {
-    !value.is_empty() && value.parse::<i64>().is_err()
+enum Value {
+    /// A name or `@username` to look up.
+    Name(String),
+    /// A marked ID, already turned into its bare form.
+    Bare(i64),
+}
+
+/// Offset Telegram clients add to channel IDs to mark them (`-100…`).
+const CHANNEL_MARK: i64 = 1_000_000_000_000;
+
+/// Turn a marked ID into a bare ID: `-1001234567890` to `1234567890`, `-42` to `42`.
+fn bare_id(marked: i64) -> i64 {
+    if marked <= -CHANNEL_MARK {
+        -(marked + CHANNEL_MARK)
+    } else {
+        marked.saturating_neg()
+    }
+}
+
+fn classify(value: &str) -> Option<Value> {
+    match value.parse::<i64>() {
+        Ok(n) if n < 0 => Some(Value::Bare(bare_id(n))),
+        Ok(_) => None,
+        Err(_) if value.is_empty() || value.starts_with("--") => None,
+        Err(_) => Some(Value::Name(value.to_string())),
+    }
 }
 
 fn find_slots(args: &[OsString]) -> Vec<Slot> {
@@ -36,25 +62,23 @@ fn find_slots(args: &[OsString]) -> Vec<Slot> {
         }
         for flag in PEER_FLAGS {
             if arg == *flag {
-                if let Some(value) = args.get(i + 1).and_then(|v| v.to_str()) {
-                    if needs_lookup(value) && !value.starts_with("--") {
-                        slots.push(Slot {
-                            index: i + 1,
-                            flag,
-                            value: value.to_string(),
-                            inline: false,
-                        });
-                    }
+                if let Some(value) = args.get(i + 1).and_then(|v| v.to_str()).and_then(classify) {
+                    slots.push(Slot {
+                        index: i + 1,
+                        flag,
+                        value,
+                        inline: false,
+                    });
                 }
                 i += 1;
                 break;
             }
             if let Some(value) = arg.strip_prefix(flag).and_then(|r| r.strip_prefix('=')) {
-                if needs_lookup(value) {
+                if let Some(value) = classify(value) {
                     slots.push(Slot {
                         index: i,
                         flag,
-                        value: value.to_string(),
+                        value,
                         inline: true,
                     });
                 }
@@ -108,16 +132,23 @@ fn pick(flag: &str, value: &str, matches: Vec<PeerMatch>) -> Result<i64> {
     }
 }
 
-/// Replace names in peer flags with their numeric IDs.
+/// Replace names and marked IDs in peer flags with bare numeric IDs.
 pub async fn resolve(mut args: Vec<OsString>) -> Result<Vec<OsString>> {
     let slots = find_slots(&args);
-    if slots.is_empty() {
-        return Ok(args);
-    }
-    let store_dir = crate::expand_home(&store_from_args(&args));
-    let store = Store::open(&store_dir).await?;
+    let mut store = None;
     for slot in slots {
-        let id = pick(slot.flag, &slot.value, store.find_peers(&slot.value).await?)?;
+        let id = match &slot.value {
+            Value::Bare(id) => *id,
+            Value::Name(name) => {
+                let opened = match store.take() {
+                    Some(s) => s,
+                    None => Store::open(&crate::expand_home(&store_from_args(&args))).await?,
+                };
+                let matches = opened.find_peers(name).await?;
+                store = Some(opened);
+                pick(slot.flag, name, matches)?
+            }
+        };
         args[slot.index] = if slot.inline {
             format!("{}={id}", slot.flag).into()
         } else {
@@ -136,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_only_non_numeric_peer_values() {
+    fn finds_names_and_marked_ids() {
         let args = argv(&[
             "tgcli",
             "send",
@@ -147,13 +178,29 @@ mod tests {
             "--chat=Team",
             "--user",
             "42",
+            "--from",
+            "-1001234567890",
+            "--ignore=-42",
         ]);
-        let slots = find_slots(&args);
-        let got: Vec<(usize, &str, bool)> = slots
-            .iter()
-            .map(|s| (s.index, s.value.as_str(), s.inline))
+        let got: Vec<(usize, String, bool)> = find_slots(&args)
+            .into_iter()
+            .map(|s| {
+                let v = match s.value {
+                    Value::Name(n) => n,
+                    Value::Bare(id) => id.to_string(),
+                };
+                (s.index, v, s.inline)
+            })
             .collect();
-        assert_eq!(got, vec![(3, "@alice", false), (6, "Team", true)]);
+        assert_eq!(
+            got,
+            vec![
+                (3, "@alice".to_string(), false),
+                (6, "Team".to_string(), true),
+                (10, "1234567890".to_string(), false),
+                (11, "42".to_string(), true),
+            ]
+        );
     }
 
     #[test]
