@@ -9,7 +9,6 @@ use grammers_client::types::Attribute;
 use grammers_client::InputMessage;
 use grammers_session::defs::PeerRef;
 use grammers_tl_types as tl;
-use rand::Rng;
 use std::path::Path;
 use std::time::Duration;
 use tl::enums::SendMessageAction;
@@ -120,7 +119,7 @@ impl App {
         let peer_ref = self.resolve_peer_ref(chat_id).await?;
         let input_peer: tl::enums::InputPeer = peer_ref.into();
 
-        let random_id: i64 = rand::rng().random();
+        let random_id: i64 = rand::random();
         let schedule_date = schedule_time.timestamp() as i32;
         let (message_text, entities) = apply_parse_mode(text, parse_mode);
 
@@ -172,7 +171,7 @@ impl App {
         let peer_ref = self.resolve_peer_ref(chat_id).await?;
         let input_peer: tl::enums::InputPeer = peer_ref.into();
 
-        let random_id: i64 = rand::rng().random();
+        let random_id: i64 = rand::random();
         let (message_text, entities) = apply_parse_mode(text, parse_mode);
 
         let request = tl::functions::messages::SendMessage {
@@ -257,7 +256,7 @@ impl App {
         let peer_ref = self.resolve_peer_ref(chat_id).await?;
         let input_peer: tl::enums::InputPeer = peer_ref.into();
 
-        let random_id: i64 = rand::rng().random();
+        let random_id: i64 = rand::random();
         let (message_text, entities) = apply_parse_mode(text, parse_mode);
 
         let request = tl::functions::messages::SendMessage {
@@ -459,7 +458,7 @@ impl App {
         let from_input_peer: tl::enums::InputPeer = from_peer.into();
         let to_input_peer: tl::enums::InputPeer = to_peer.into();
 
-        let random_id: i64 = rand::rng().random();
+        let random_id: i64 = rand::random();
 
         let request = tl::functions::messages::ForwardMessages {
             silent: false,
@@ -984,7 +983,7 @@ impl App {
         let input_peer: tl::enums::InputPeer = peer_ref.into();
 
         // Generate a random poll ID
-        let poll_id: i64 = rand::rng().random();
+        let poll_id: i64 = rand::random();
 
         // Build poll answers with unique option identifiers
         let answers: Vec<tl::enums::PollAnswer> = options
@@ -1025,7 +1024,7 @@ impl App {
             solution_entities: None,
         });
 
-        let random_id: i64 = rand::rng().random();
+        let random_id: i64 = rand::random();
 
         let request = tl::functions::messages::SendMedia {
             silent: false,

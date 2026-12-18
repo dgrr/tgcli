@@ -1253,3 +1253,61 @@ fn row_to_message(row: &Row) -> Result<Message> {
         snippet: String::new(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn upsert_then_search_and_list() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().to_string_lossy()).await?;
+        store
+            .upsert_chat(42, "group", "Team", None, None, false, None, false)
+            .await?;
+        store
+            .upsert_message(UpsertMessageParams {
+                id: 1,
+                chat_id: 42,
+                sender_id: 7,
+                ts: Utc::now(),
+                edit_ts: None,
+                from_me: false,
+                text: "the project deadline is friday".into(),
+                media_type: None,
+                media_path: None,
+                reply_to_id: None,
+                topic_id: None,
+            })
+            .await?;
+
+        let found = store
+            .search_messages(SearchMessagesParams {
+                query: "deadline".into(),
+                chat_id: None,
+                topic_id: None,
+                from_id: None,
+                limit: 10,
+                media_type: None,
+                ignore_chats: vec![],
+                ignore_channels: false,
+            })
+            .await?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, 1);
+
+        let listed = store
+            .list_messages(ListMessagesParams {
+                chat_id: Some(42),
+                topic_id: None,
+                limit: 10,
+                after: None,
+                before: None,
+                ignore_chats: vec![],
+                ignore_channels: false,
+            })
+            .await?;
+        assert_eq!(listed.len(), 1);
+        Ok(())
+    }
+}

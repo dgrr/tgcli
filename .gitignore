@@ -6,3 +6,4 @@
 *.db-wal
 session.bin
 tgrs.sock
+.worktrees
