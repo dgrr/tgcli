@@ -47,9 +47,16 @@ pub struct DaemonArgs {
     pub stream: bool,
 }
 
-/// Extract chat_id from a Peer
-fn extract_chat_id_from_peer(peer: &Peer) -> i64 {
-    peer.id().bare_id_unchecked()
+/// Chat kind from a bare peer id, for updates that carry no peer object.
+/// Supergroups and broadcast channels share an id range, so this says
+/// "channel" for both; a later sync corrects it.
+fn kind_from_peer_id(id: grammers_session::types::PeerId) -> &'static str {
+    use grammers_session::types::PeerKind;
+    match id.kind() {
+        PeerKind::User => "user",
+        PeerKind::Chat => "group",
+        PeerKind::Channel => "channel",
+    }
 }
 
 /// Extract sender_id from a Message update
@@ -279,17 +286,17 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
 
                         match update {
                             Update::NewMessage(msg) => {
-                                // Get the peer (chat) from the message
-                                let peer = match msg.peer() {
-                                    Some(p) => p.clone(),
-                                    None => {
-                                        log::warn!("Could not resolve peer for message {}", msg.id());
-                                        continue;
-                                    }
+                                // Short updates often come without the chat's peer object.
+                                // Keep the message anyway, using the id it always has.
+                                let peer = msg.peer().cloned();
+                                let chat_id = msg.peer_id().bare_id_unchecked();
+                                let chat_kind: String = match &peer {
+                                    Some(p) => chat_kind_from_peer(p).to_string(),
+                                    None => match app.get_store().await?.get_chat(chat_id).await {
+                                        Ok(Some(chat)) => chat.kind,
+                                        _ => kind_from_peer_id(msg.peer_id()).to_string(),
+                                    },
                                 };
-
-                                let chat_id = extract_chat_id_from_peer(&peer);
-                                let chat_kind = chat_kind_from_peer(&peer);
 
                                 // Check ignore filters
                                 if ignore_set.contains(&chat_id) {
@@ -363,34 +370,38 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
                                     }
                                 }
 
-                                // Update chat metadata
-                                let chat_name = chat_name_from_peer(&peer);
-                                let username = username_from_peer(&peer);
-                                let is_forum = is_forum_peer(&peer);
-                                let access_hash = access_hash_from_peer(&peer);
+                                if let Some(peer) = &peer {
+                                    // Update chat metadata
+                                    let chat_name = chat_name_from_peer(peer);
+                                    let username = username_from_peer(peer);
+                                    let is_forum = is_forum_peer(peer);
+                                    let access_hash = access_hash_from_peer(peer);
 
-                                // Check existing chat's archived status, default to false for new chats
-                                let archived = app
-                                    .get_store()
-                                    .await?
-                                    .get_chat(chat_id)
-                                    .await
-                                    .ok()
-                                    .flatten()
-                                    .map(|c| c.archived)
-                                    .unwrap_or(false);
+                                    // Check existing chat's archived status, default to false for new chats
+                                    let archived = app
+                                        .get_store()
+                                        .await?
+                                        .get_chat(chat_id)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .map(|c| c.archived)
+                                        .unwrap_or(false);
 
-                                if let Err(e) = app.get_store().await?.upsert_chat(
-                                    chat_id,
-                                    chat_kind,
-                                    &chat_name,
-                                    username.as_deref(),
-                                    Some(ts),
-                                    is_forum,
-                                    access_hash,
-                                    archived,
-                                ).await {
-                                    log::error!("Failed to update chat metadata: {}", e);
+                                    if let Err(e) = app.get_store().await?.upsert_chat(
+                                        chat_id,
+                                        &chat_kind,
+                                        &chat_name,
+                                        username.as_deref(),
+                                        Some(ts),
+                                        is_forum,
+                                        access_hash,
+                                        archived,
+                                    ).await {
+                                        log::error!("Failed to update chat metadata: {}", e);
+                                    }
+                                } else if let Err(e) = app.get_store().await?.touch_chat(chat_id, ts).await {
+                                    log::error!("Failed to update chat timestamp: {}", e);
                                 }
 
                                 // Update last sync message ID
@@ -399,16 +410,9 @@ pub async fn run(cli: &Cli, args: &DaemonArgs) -> Result<()> {
                                 }
                             }
                             Update::MessageEdited(msg) => {
-                                // Get the peer (chat) from the message
-                                let peer = match msg.peer() {
-                                    Some(p) => p,
-                                    None => {
-                                        log::warn!("Could not resolve peer for edited message {}", msg.id());
-                                        continue;
-                                    }
-                                };
-
-                                let chat_id = extract_chat_id_from_peer(peer);
+                                // The peer id is always present, even when the update
+                                // carried no peer object.
+                                let chat_id = msg.peer_id().bare_id_unchecked();
 
                                 // Check ignore filters
                                 if ignore_set.contains(&chat_id) {
