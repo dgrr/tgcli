@@ -192,6 +192,7 @@ tgcli clear --yes                # empty the local database, keep the login
 tgcli wipe --yes                 # delete tgcli.db, keep the login
 tgcli skill install              # install this guide for detected coding agents
 tgcli skill show                 # print this guide
+tgcli mcp                        # serve these commands as MCP tools on stdio
 tgcli completions zsh
 tgcli version
 ```

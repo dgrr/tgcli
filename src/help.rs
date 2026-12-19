@@ -29,7 +29,7 @@ const ROOT: Groups = &[
     ("Sync", &["sync", "daemon", "daemon-service"]),
     ("Account", &["auth", "profile"]),
     ("Local data", &["clear", "wipe"]),
-    ("Setup", &["skill", "completions", "version"]),
+    ("Setup", &["skill", "mcp", "completions", "version"]),
 ];
 
 const CHATS: Groups = &[

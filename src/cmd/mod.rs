@@ -9,6 +9,7 @@ pub mod drafts;
 pub mod export;
 pub mod folders;
 pub mod login;
+pub mod mcp;
 pub mod messages;
 pub mod polls;
 pub mod profile;
@@ -105,6 +106,8 @@ pub enum Command {
         #[command(subcommand)]
         cmd: skill::SkillCommand,
     },
+    /// Serve tgcli as an MCP server over stdio
+    Mcp(mcp::McpArgs),
     /// Show version info
     Version,
     /// Generate shell completions
@@ -138,6 +141,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Export(args) => export::run(&cli, args).await,
         Command::Drafts { cmd } => drafts::run(&cli, cmd).await,
         Command::Skill { cmd } => skill::run(&cli, cmd),
+        Command::Mcp(_) => mcp::run(&cli).await,
         Command::Version => {
             version::run(&cli);
             Ok(())

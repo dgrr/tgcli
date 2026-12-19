@@ -115,6 +115,16 @@ tgcli sync --stream
 
 `tgcli skill install` writes a skill (`SKILL.md`) that teaches coding agents how to use tgcli. By default it installs for every agent it finds in your home directory (Claude Code, Codex, OpenCode, Pi and `~/.agents`). Pick some with `--agent claude --agent codex`, or a folder with `--dir`. Run it again after upgrading tgcli to update the skill; `tgcli skill show` prints it.
 
+### MCP server
+
+`tgcli mcp` runs an MCP server on stdio. Each CLI command becomes a tool (`messages_list`, `send`, `chats_show`, ...), with the same arguments as the flags. Add it to your client:
+
+```json
+{ "mcpServers": { "tgcli": { "command": "tgcli", "args": ["mcp"] } } }
+```
+
+For Claude Code: `claude mcp add tgcli -- tgcli mcp`. Pass `--store <DIR>` before `mcp` to use another account. Results are markdown unless a call sets `output` to `json` or `text`. `daemon`, `clear`, `wipe`, `messages export`, `auth password` and `auth logout` are left out.
+
 What makes it easier to drive from scripts and agents:
 
 - `--chat`, `--to`, `--user`, `--from` and `--ignore` take an ID, an `@username` or an exact chat name from the local database.
