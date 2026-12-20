@@ -83,8 +83,33 @@ jobs:
         run: |
           mkdir -p release
           for dir in artifacts/tgcli-*; do
-            name=$(basename "$dir")
             cp "$dir"/* "release/"
+          done
+          chmod +x release/*
+
+      - name: Build deb and rpm packages
+        run: |
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz \
+            | tar -xz -C /tmp nfpm
+          VERSION="${GITHUB_REF_NAME#v}"
+          export VERSION
+          VARS='$PKG_NAME $ARCH $VERSION $PKG_DESC $BIN_PATH'
+          for arch in amd64 arm64; do
+            export ARCH="$arch"
+
+            export PKG_NAME="tgcli"
+            export PKG_DESC="Telegram CLI tool in pure Rust (MTProto, no TDLib)"
+            export BIN_PATH="release/tgcli-linux-${arch}"
+            envsubst "$VARS" < packaging/nfpm.yaml > /tmp/nfpm.yaml
+            /tmp/nfpm package -f /tmp/nfpm.yaml -p deb -t release/
+            /tmp/nfpm package -f /tmp/nfpm.yaml -p rpm -t release/
+
+            export PKG_NAME="tgcli-mcp"
+            export PKG_DESC="Standalone stdio MCP server for tgcli (no CLI subcommands)"
+            export BIN_PATH="release/tgcli-mcp-linux-${arch}"
+            envsubst "$VARS" < packaging/nfpm.yaml > /tmp/nfpm.yaml
+            /tmp/nfpm package -f /tmp/nfpm.yaml -p deb -t release/
+            /tmp/nfpm package -f /tmp/nfpm.yaml -p rpm -t release/
           done
           ls -la release/
 

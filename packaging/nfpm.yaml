@@ -1,0 +1,19 @@
+name: "${PKG_NAME}"
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+section: utils
+priority: optional
+maintainer: "Dario <me@dgrp.es>"
+description: "${PKG_DESC}"
+homepage: "https://github.com/dgrr/tgcli"
+license: MIT
+contents:
+  - src: "${BIN_PATH}"
+    dst: "/usr/bin/${PKG_NAME}"
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: "/usr/share/doc/${PKG_NAME}/LICENSE"
+    file_info:
+      mode: 0644
