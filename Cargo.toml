@@ -10,9 +10,17 @@ keywords = ["telegram", "cli", "mtproto", "grammers"]
 categories = ["command-line-utilities"]
 readme = "README.md"
 
+[lib]
+name = "tgcli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "tgcli"
 path = "src/main.rs"
+
+[[bin]]
+name = "tgcli-mcp"
+path = "src/bin/tgcli_mcp.rs"
 
 [dependencies]
 grammers-client = { version = "0.12", features = ["fs", "markdown", "html"] }

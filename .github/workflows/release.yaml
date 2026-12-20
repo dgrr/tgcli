@@ -58,13 +58,14 @@ jobs:
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/tgcli dist/tgcli-${{ matrix.name }}
-          chmod +x dist/tgcli-${{ matrix.name }}
+          cp target/${{ matrix.target }}/release/tgcli-mcp dist/tgcli-mcp-${{ matrix.name }}
+          chmod +x dist/tgcli-${{ matrix.name }} dist/tgcli-mcp-${{ matrix.name }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: tgcli-${{ matrix.name }}
-          path: dist/tgcli-${{ matrix.name }}
+          path: dist/
 
   release:
     name: Create Release

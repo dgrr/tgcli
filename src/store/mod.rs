@@ -83,13 +83,37 @@ pub struct ListMessagesParams {
     pub ignore_channels: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SenderFilter {
+    Me,
+    UserId(i64),
+}
+
+impl std::str::FromStr for SenderFilter {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("me") {
+            Ok(Self::Me)
+        } else {
+            s.parse::<i64>().map(Self::UserId).map_err(|_| {
+                format!(
+                    "invalid sender `{s}`: expected a numeric ID, \"me\", @username or exact name"
+                )
+            })
+        }
+    }
+}
+
 pub struct SearchMessagesParams {
-    pub query: String,
+    pub query: Option<String>,
     pub chat_id: Option<i64>,
     pub topic_id: Option<i32>,
-    pub from_id: Option<i64>,
+    pub from: Option<SenderFilter>,
     pub limit: i64,
     pub media_type: Option<String>,
+    pub after: Option<DateTime<Utc>>,
+    pub before: Option<DateTime<Utc>>,
     pub ignore_chats: Vec<i64>,
     pub ignore_channels: bool,
 }
@@ -886,41 +910,63 @@ impl Store {
     }
 
     pub async fn search_messages(&self, p: SearchMessagesParams) -> Result<Vec<Message>> {
-        if self.has_fts {
-            self.search_messages_fts(p).await
-        } else {
-            self.search_messages_like(p).await
+        let query = p
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_string);
+        match query {
+            None => self.search_messages_filtered(&p).await,
+            Some(q) if self.has_fts => self.search_messages_fts(&q, &p).await,
+            Some(q) => self.search_messages_like(&q, &p).await,
         }
     }
 
-    async fn search_messages_fts(&self, p: SearchMessagesParams) -> Result<Vec<Message>> {
+    fn append_search_filters(
+        p: &SearchMessagesParams,
+        conditions: &mut Vec<String>,
+        params: &mut Vec<turso::Value>,
+        param_idx: &mut usize,
+    ) {
         use turso::Value;
 
-        let mut conditions = vec!["messages_fts MATCH ?1".to_string()];
-        let mut params: Vec<Value> = vec![Value::Text(p.query.clone())];
-        let mut param_idx = 2;
-
         if let Some(chat_id) = p.chat_id {
-            conditions.push(format!("m.chat_id = ?{}", param_idx));
+            conditions.push(format!("m.chat_id = ?{}", *param_idx));
             params.push(Value::Integer(chat_id));
-            param_idx += 1;
+            *param_idx += 1;
         }
         if let Some(topic_id) = p.topic_id {
-            conditions.push(format!("m.topic_id = ?{}", param_idx));
+            conditions.push(format!("m.topic_id = ?{}", *param_idx));
             params.push(Value::Integer(topic_id as i64));
-            param_idx += 1;
+            *param_idx += 1;
         }
-        if let Some(from_id) = p.from_id {
-            conditions.push(format!("m.sender_id = ?{}", param_idx));
-            params.push(Value::Integer(from_id));
-            param_idx += 1;
+        match p.from {
+            Some(SenderFilter::Me) => {
+                conditions.push("m.from_me = 1".to_string());
+            }
+            Some(SenderFilter::UserId(from_id)) => {
+                conditions.push(format!("m.sender_id = ?{}", *param_idx));
+                params.push(Value::Integer(from_id));
+                *param_idx += 1;
+            }
+            None => {}
         }
         if let Some(ref media_type) = p.media_type {
-            conditions.push(format!("m.media_type = ?{}", param_idx));
+            conditions.push(format!("m.media_type = ?{}", *param_idx));
             params.push(Value::Text(media_type.clone()));
-            param_idx += 1;
+            *param_idx += 1;
         }
-
+        if let Some(ref after) = p.after {
+            conditions.push(format!("m.ts >= ?{}", *param_idx));
+            params.push(Value::Text(after.to_rfc3339()));
+            *param_idx += 1;
+        }
+        if let Some(ref before) = p.before {
+            conditions.push(format!("m.ts < ?{}", *param_idx));
+            params.push(Value::Text(before.to_rfc3339()));
+            *param_idx += 1;
+        }
         if !p.ignore_chats.is_empty() {
             let ids: Vec<String> = p.ignore_chats.iter().map(|id| id.to_string()).collect();
             conditions.push(format!("m.chat_id NOT IN ({})", ids.join(",")));
@@ -928,6 +974,47 @@ impl Store {
         if p.ignore_channels {
             conditions.push("COALESCE(c.kind, '') != 'channel'".to_string());
         }
+    }
+
+    async fn search_messages_filtered(&self, p: &SearchMessagesParams) -> Result<Vec<Message>> {
+        use turso::Value;
+
+        let mut conditions = vec!["1=1".to_string()];
+        let mut params: Vec<Value> = Vec::new();
+        let mut param_idx = 1;
+        Self::append_search_filters(p, &mut conditions, &mut params, &mut param_idx);
+
+        let sql = format!(
+            "SELECT m.id, m.chat_id, m.sender_id, m.ts, m.edit_ts, m.from_me, m.text, m.media_type, m.media_path, m.reply_to_id, m.topic_id
+             FROM messages m
+             LEFT JOIN chats c ON c.id = m.chat_id
+             WHERE {} ORDER BY m.ts DESC LIMIT ?{}",
+            conditions.join(" AND "),
+            param_idx
+        );
+        params.push(Value::Integer(p.limit));
+
+        let conn = self.get_conn().await?;
+        let mut rows = conn.query(&sql, turso::params_from_iter(params)).await?;
+
+        let mut msgs = Vec::new();
+        while let Some(row) = rows.next().await? {
+            msgs.push(row_to_message(&row)?);
+        }
+        Ok(msgs)
+    }
+
+    async fn search_messages_fts(
+        &self,
+        query: &str,
+        p: &SearchMessagesParams,
+    ) -> Result<Vec<Message>> {
+        use turso::Value;
+
+        let mut conditions = vec!["messages_fts MATCH ?1".to_string()];
+        let mut params: Vec<Value> = vec![Value::Text(query.to_string())];
+        let mut param_idx = 2;
+        Self::append_search_filters(p, &mut conditions, &mut params, &mut param_idx);
 
         let sql = format!(
             "SELECT m.id, m.chat_id, m.sender_id, m.ts, m.edit_ts, m.from_me, m.text, m.media_type, m.media_path, m.reply_to_id, m.topic_id,
@@ -953,42 +1040,18 @@ impl Store {
         Ok(msgs)
     }
 
-    async fn search_messages_like(&self, p: SearchMessagesParams) -> Result<Vec<Message>> {
+    async fn search_messages_like(
+        &self,
+        query: &str,
+        p: &SearchMessagesParams,
+    ) -> Result<Vec<Message>> {
         use turso::Value;
 
-        let pattern = format!("%{}%", p.query);
+        let pattern = format!("%{}%", query);
         let mut conditions = vec!["m.text LIKE ?1".to_string()];
         let mut params: Vec<Value> = vec![Value::Text(pattern)];
         let mut param_idx = 2;
-
-        if let Some(chat_id) = p.chat_id {
-            conditions.push(format!("m.chat_id = ?{}", param_idx));
-            params.push(Value::Integer(chat_id));
-            param_idx += 1;
-        }
-        if let Some(topic_id) = p.topic_id {
-            conditions.push(format!("m.topic_id = ?{}", param_idx));
-            params.push(Value::Integer(topic_id as i64));
-            param_idx += 1;
-        }
-        if let Some(from_id) = p.from_id {
-            conditions.push(format!("m.sender_id = ?{}", param_idx));
-            params.push(Value::Integer(from_id));
-            param_idx += 1;
-        }
-        if let Some(ref media_type) = p.media_type {
-            conditions.push(format!("m.media_type = ?{}", param_idx));
-            params.push(Value::Text(media_type.clone()));
-            param_idx += 1;
-        }
-
-        if !p.ignore_chats.is_empty() {
-            let ids: Vec<String> = p.ignore_chats.iter().map(|id| id.to_string()).collect();
-            conditions.push(format!("m.chat_id NOT IN ({})", ids.join(",")));
-        }
-        if p.ignore_channels {
-            conditions.push("COALESCE(c.kind, '') != 'channel'".to_string());
-        }
+        Self::append_search_filters(p, &mut conditions, &mut params, &mut param_idx);
 
         let sql = format!(
             "SELECT m.id, m.chat_id, m.sender_id, m.ts, m.edit_ts, m.from_me, m.text, m.media_type, m.media_path, m.reply_to_id, m.topic_id
@@ -1358,12 +1421,14 @@ mod tests {
 
         let found = store
             .search_messages(SearchMessagesParams {
-                query: "deadline".into(),
+                query: Some("deadline".into()),
                 chat_id: None,
                 topic_id: None,
-                from_id: None,
+                from: None,
                 limit: 10,
                 media_type: None,
+                after: None,
+                before: None,
                 ignore_chats: vec![],
                 ignore_channels: false,
             })
@@ -1383,6 +1448,127 @@ mod tests {
             })
             .await?;
         assert_eq!(listed.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_from_me_without_query_and_with_dates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().to_string_lossy()).await?;
+        store
+            .upsert_chat(10, "user", "Alice", None, None, false, None, false)
+            .await?;
+        store
+            .upsert_chat(20, "group", "Team", None, None, false, None, false)
+            .await?;
+
+        let t1 = DateTime::parse_from_rfc3339("2026-01-10T10:00:00Z")?.with_timezone(&Utc);
+        let t2 = DateTime::parse_from_rfc3339("2026-01-15T10:00:00Z")?.with_timezone(&Utc);
+        let t3 = DateTime::parse_from_rfc3339("2026-01-20T10:00:00Z")?.with_timezone(&Utc);
+
+        // Outgoing via `send` (sender_id = 0, from_me = true)
+        store
+            .upsert_message(UpsertMessageParams {
+                id: 1,
+                chat_id: 10,
+                sender_id: 0,
+                ts: t1,
+                edit_ts: None,
+                from_me: true,
+                text: "hey alice".into(),
+                media_type: None,
+                media_path: None,
+                reply_to_id: None,
+                topic_id: None,
+            })
+            .await?;
+        // Incoming from Alice
+        store
+            .upsert_message(UpsertMessageParams {
+                id: 2,
+                chat_id: 10,
+                sender_id: 10,
+                ts: t2,
+                edit_ts: None,
+                from_me: false,
+                text: "hi back".into(),
+                media_type: None,
+                media_path: None,
+                reply_to_id: None,
+                topic_id: None,
+            })
+            .await?;
+        // Outgoing synced in group chat (non-zero sender_id, from_me = true)
+        store
+            .upsert_message(UpsertMessageParams {
+                id: 3,
+                chat_id: 20,
+                sender_id: 999,
+                ts: t3,
+                edit_ts: None,
+                from_me: true,
+                text: "shipping update".into(),
+                media_type: None,
+                media_path: None,
+                reply_to_id: None,
+                topic_id: None,
+            })
+            .await?;
+
+        let mine = store
+            .search_messages(SearchMessagesParams {
+                query: None,
+                chat_id: None,
+                topic_id: None,
+                from: Some(SenderFilter::Me),
+                limit: 10,
+                media_type: None,
+                after: None,
+                before: None,
+                ignore_chats: vec![],
+                ignore_channels: false,
+            })
+            .await?;
+        let ids: Vec<(i64, i64)> = mine.iter().map(|m| (m.chat_id, m.id)).collect();
+        assert_eq!(ids, vec![(20, 3), (10, 1)]);
+
+        // With empty query string and date filter
+        let after = DateTime::parse_from_rfc3339("2026-01-12T00:00:00Z")?.with_timezone(&Utc);
+        let recent_mine = store
+            .search_messages(SearchMessagesParams {
+                query: Some("   ".into()),
+                chat_id: None,
+                topic_id: None,
+                from: Some(SenderFilter::Me),
+                limit: 10,
+                media_type: None,
+                after: Some(after),
+                before: None,
+                ignore_chats: vec![],
+                ignore_channels: false,
+            })
+            .await?;
+        assert_eq!(recent_mine.len(), 1);
+        assert_eq!(recent_mine[0].id, 3);
+
+        // Combining text query with from = Me
+        let matched = store
+            .search_messages(SearchMessagesParams {
+                query: Some("alice".into()),
+                chat_id: None,
+                topic_id: None,
+                from: Some(SenderFilter::Me),
+                limit: 10,
+                media_type: None,
+                after: None,
+                before: None,
+                ignore_chats: vec![],
+                ignore_channels: false,
+            })
+            .await?;
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, 1);
+
         Ok(())
     }
 

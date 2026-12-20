@@ -4,6 +4,7 @@ use crate::out;
 use crate::store::{self, Store};
 use crate::Cli;
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use clap::{Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -30,6 +31,8 @@ pub enum MessagesCommand {
         no_progress: bool,
     },
     /// List messages
+    ///
+    /// Covers bulk reads across chats, such as every message the user sent across all chats (use a higher limit).
     List {
         /// Chat ID, @username or exact name
         #[arg(long)]
@@ -63,18 +66,20 @@ pub enum MessagesCommand {
         stream: bool,
     },
     /// Search messages (local, or on Telegram with --global)
+    ///
+    /// Covers bulk reads across all chats, such as every message the user sent across all chats (use --from me, with or without a query).
     Search {
-        /// Search query
-        query: String,
+        /// Search query (optional when using filters such as --from, --chat, --type or dates)
+        query: Option<String>,
         /// Chat ID filter; also takes @username or exact name
         #[arg(long)]
         chat: Option<i64>,
         /// Topic ID (for forum groups)
         #[arg(long)]
         topic: Option<i32>,
-        /// Sender ID filter; also takes @username or exact name
+        /// Sender filter: "me", numeric ID, @username or exact name
         #[arg(long)]
-        from: Option<i64>,
+        from: Option<store::SenderFilter>,
         /// Limit results
         #[arg(long, default_value = "50")]
         limit: i64,
@@ -341,21 +346,22 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
             limit,
             after,
             before,
+            today,
+            yesterday,
             ignore_chats,
             ignore_channels,
             stream,
-            ..
         } => {
-            let after_ts = after.as_deref().map(parse_time).transpose()?;
-            let before_ts = before.as_deref().map(parse_time).transpose()?;
+            let bounds =
+                resolve_time_bounds(after.as_deref(), before.as_deref(), *today, *yesterday)?;
 
             let msgs = store
                 .list_messages(store::ListMessagesParams {
                     chat_id: *chat,
                     topic_id: *topic,
                     limit: *limit,
-                    after: after_ts,
-                    before: before_ts,
+                    after: bounds.after,
+                    before: bounds.before,
                     ignore_chats: ignore_chats.clone(),
                     ignore_channels: *ignore_channels,
                 })
@@ -394,15 +400,22 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
             from,
             limit,
             media_type,
+            after,
+            before,
+            today,
+            yesterday,
             ignore_chats,
             ignore_channels,
             global,
-            ..
         } => {
+            let trimmed_query = query.as_deref().map(str::trim).filter(|q| !q.is_empty());
             if *global {
+                let Some(q) = trimmed_query else {
+                    anyhow::bail!("--global requires a search query");
+                };
                 // Global search via Telegram API
                 let app = App::new(cli).await?;
-                let results = app.global_search(query, *chat, *limit as usize).await?;
+                let results = app.global_search(q, *chat, *limit as usize).await?;
 
                 if cli.output.is_json() {
                     out::write_json(&serde_json::json!({
@@ -410,24 +423,27 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
                         "global": true,
                     }))?;
                 } else if cli.output.is_markdown() {
-                    cli.output.write_titled(
-                        &results,
-                        &format!("Global Search Results for \"{}\"", query),
-                    )?;
+                    cli.output
+                        .write_titled(&results, &format!("Global Search Results for \"{}\"", q))?;
                 } else {
                     cli.output.write(&results)?;
                     eprintln!("\nSearched via Telegram API (global search)");
                 }
             } else {
-                // Local FTS search
+                let bounds =
+                    resolve_time_bounds(after.as_deref(), before.as_deref(), *today, *yesterday)?;
+
+                // Local search (FTS/LIKE with query, or filter-only without query)
                 let msgs = store
                     .search_messages(store::SearchMessagesParams {
-                        query: query.clone(),
+                        query: trimmed_query.map(str::to_string),
                         chat_id: *chat,
                         topic_id: *topic,
-                        from_id: *from,
+                        from: *from,
                         limit: *limit,
                         media_type: media_type.clone(),
+                        after: bounds.after,
+                        before: bounds.before,
                         ignore_chats: ignore_chats.clone(),
                         ignore_channels: *ignore_channels,
                     })
@@ -440,11 +456,14 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
                         "global": false,
                     }))?;
                 } else if cli.output.is_markdown() {
-                    cli.output
-                        .write_titled(&msgs, &format!("Search Results for \"{}\"", query))?;
+                    let title = match trimmed_query {
+                        Some(q) => format!("Search Results for \"{}\"", q),
+                        None => "Search Results".to_string(),
+                    };
+                    cli.output.write_titled(&msgs, &title)?;
                 } else {
                     cli.output.write(&msgs)?;
-                    if !store.has_fts() {
+                    if trimmed_query.is_some() && !store.has_fts() {
                         eprintln!("Note: FTS5 not enabled; search is using LIKE (slow).");
                     }
                 }
@@ -781,7 +800,36 @@ fn print_click(outcome: &ClickOutcome, waited: bool) {
     }
 }
 
-fn parse_time(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {
+struct TimeBounds {
+    after: Option<DateTime<Utc>>,
+    before: Option<DateTime<Utc>>,
+}
+
+fn resolve_time_bounds(
+    after: Option<&str>,
+    before: Option<&str>,
+    today: bool,
+    yesterday: bool,
+) -> Result<TimeBounds> {
+    let mut after_ts = after.map(parse_time).transpose()?;
+    let mut before_ts = before.map(parse_time).transpose()?;
+    if today && after_ts.is_none() {
+        after_ts = Some(parse_time("today")?);
+    } else if yesterday {
+        if after_ts.is_none() {
+            after_ts = Some(parse_time("yesterday")?);
+        }
+        if before_ts.is_none() {
+            before_ts = Some(parse_time("today")?);
+        }
+    }
+    Ok(TimeBounds {
+        after: after_ts,
+        before: before_ts,
+    })
+}
+
+fn parse_time(s: &str) -> Result<DateTime<Utc>> {
     use chrono::{Duration, Local, NaiveTime, TimeZone};
 
     let s_lower = s.to_lowercase();

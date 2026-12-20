@@ -26,13 +26,17 @@ pub struct McpArgs {}
 /// Protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Telegram through tgcli. Reads (chats_list, messages_list, \
-messages_search) use the local database: run sync first, or a reader sees stale data. \
-chat, to, user, from and ignore take a numeric ID, an @username or an exact chat name. \
-Ask the user before anything others can see or that cannot be undone (sending, editing, \
-deleting, reacting, joining, leaving, banning, pressing bot buttons) and show them the \
-exact text and recipient first. If a tool says the session is not authenticated, log in \
-with auth_start and auth_code, asking the user for each value.";
+const INSTRUCTIONS: &str = "Read and send Telegram only through these tools. Do not run the \
+tgcli binary or read its SQLite store or data folder directly; the store can be stale and \
+bypasses the server's checks. For bulk reads across chats, use messages_search with its \
+from/chat/date filters, or messages_list with a higher limit, after sync or messages_fetch. \
+Reads (chats_list, messages_list, messages_search) use the local database: run sync first, \
+or a reader sees stale data. chat, to, user, from and ignore take a numeric ID, an @username \
+or an exact chat name (from also takes \"me\"). Ask the user before anything others can see \
+or that cannot be undone (sending, editing, deleting, reacting, joining, leaving, banning, \
+pressing bot buttons) and show them the exact text and recipient first. If a tool says the \
+session is not authenticated, log in with auth_start and auth_code, asking the user for \
+each value.";
 
 /// Commands that are not tools: long-running, interactive, local setup, or
 /// wiping data. `auth` is listed by leaf so `auth status|start|code` stay.
@@ -314,10 +318,44 @@ fn is_integer(arg: &clap::Arg) -> bool {
     .any(|t| id == *t)
 }
 
+/// Internal env var set by `tgcli-mcp` when spawning a single-tool child process.
+pub const WORKER_ENV: &str = "TGCLI_MCP_WORKER";
+
+/// How the MCP server spawns tool child processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecMode {
+    /// Invoke `tgcli --store=... --output=... <argv>` directly.
+    Cli,
+    /// Invoke `tgcli-mcp` in worker mode with JSON argv on stdin.
+    McpWorker,
+}
+
+/// Whether `cmd` is permitted in the standalone `tgcli-mcp` binary.
+pub fn is_allowed_command(cmd: &crate::cmd::Command) -> bool {
+    use crate::cmd::{auth::AuthCommand, messages::MessagesCommand, Command};
+    match cmd {
+        Command::Mcp(_)
+        | Command::Daemon(_)
+        | Command::DaemonService(_)
+        | Command::Completions { .. }
+        | Command::Skill { .. }
+        | Command::Version
+        | Command::Clear(_)
+        | Command::Wipe(_) => false,
+        Command::Auth(a) => matches!(
+            a.cmd,
+            Some(AuthCommand::Status | AuthCommand::Start { .. } | AuthCommand::Code { .. })
+        ),
+        Command::Messages { cmd } => !matches!(cmd, MessagesCommand::Export { .. }),
+        _ => true,
+    }
+}
+
 /// Runs tools as child processes of this binary, one at a time.
 struct Runner {
     exe: PathBuf,
     store: String,
+    mode: ExecMode,
     tools: HashMap<String, Tool>,
     lock: Mutex<()>,
 }
@@ -346,16 +384,50 @@ impl Runner {
         };
 
         let _guard = self.lock.lock().await;
-        let result = tokio::process::Command::new(&self.exe)
-            .arg(format!("--store={}", self.store))
-            .arg(format!("--output={output}"))
-            .args(&argv)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output()
-            .await;
+        let result = match self.mode {
+            ExecMode::Cli => {
+                tokio::process::Command::new(&self.exe)
+                    .arg(format!("--store={}", self.store))
+                    .arg(format!("--output={output}"))
+                    .args(&argv)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .output()
+                    .await
+            }
+            ExecMode::McpWorker => {
+                let mut full_argv = Vec::with_capacity(argv.len() + 3);
+                full_argv.push("tgcli".to_string());
+                full_argv.push(format!("--store={}", self.store));
+                full_argv.push(format!("--output={output}"));
+                full_argv.extend(argv);
+                let payload = match serde_json::to_vec(&full_argv) {
+                    Ok(bytes) => bytes,
+                    Err(e) => return Ok(tool_error(&format!("could not encode tool args: {e}"))),
+                };
+                match tokio::process::Command::new(&self.exe)
+                    .env(WORKER_ENV, "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                {
+                    Ok(mut child) => {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            if let Err(e) = stdin.write_all(&payload).await {
+                                return Ok(tool_error(&format!("could not send tool args: {e}")));
+                            }
+                            let _ = stdin.shutdown().await;
+                        }
+                        child.wait_with_output().await
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        };
         let out = match result {
             Ok(out) => out,
             Err(e) => return Ok(tool_error(&format!("could not run tgcli: {e}"))),
@@ -435,12 +507,17 @@ fn initialize(params: &Value) -> Value {
 }
 
 pub async fn run(cli: &Cli) -> Result<()> {
+    run_server(cli.store_dir(), ExecMode::Cli).await
+}
+
+pub async fn run_server(store: String, mode: ExecMode) -> Result<()> {
     let exe = std::env::current_exe().context("cannot find the tgcli binary")?;
     let tools = tools(&crate::help::command());
     let tool_list: Vec<Value> = tools.iter().map(Tool::to_json).collect();
     let runner = Arc::new(Runner {
         exe,
-        store: cli.store_dir(),
+        store,
+        mode,
         tools: tools.into_iter().map(|t| (t.name.clone(), t)).collect(),
         lock: Mutex::new(()),
     });
@@ -645,5 +722,47 @@ mod tests {
         assert_eq!(known["protocolVersion"], "2025-03-26");
         let unknown = initialize(&json!({ "protocolVersion": "1999-01-01" }));
         assert_eq!(unknown["protocolVersion"], PROTOCOL_VERSIONS[0]);
+    }
+
+    #[test]
+    fn initialize_includes_instructions() {
+        let res = initialize(&json!({ "protocolVersion": PROTOCOL_VERSIONS[0] }));
+        let instructions = res["instructions"]
+            .as_str()
+            .expect("initialize result should include instructions");
+        assert!(instructions.contains("Read and send Telegram only through these tools."));
+        assert!(instructions.contains(
+            "Do not run the tgcli binary or read its SQLite store or data folder directly"
+        ));
+        assert!(instructions.contains("messages_search"));
+        assert!(instructions.contains("messages_list"));
+        assert!(instructions.contains("sync"));
+        assert!(instructions.contains("messages_fetch"));
+    }
+
+    #[test]
+    fn bulk_read_tool_descriptions_and_from_me_without_query() {
+        let tools = all();
+        let search = &tools["messages_search"];
+        let list = &tools["messages_list"];
+        assert!(
+            search.description.contains("bulk reads"),
+            "messages_search description missing bulk reads note: {}",
+            search.description
+        );
+        assert!(
+            list.description.contains("bulk reads"),
+            "messages_list description missing bulk reads note: {}",
+            list.description
+        );
+
+        let schema = search.schema();
+        let required = schema["required"].as_array().unwrap();
+        assert!(
+            !required.iter().any(|v| v == "query"),
+            "messages_search query should be optional"
+        );
+        let argv = search.argv(&args(json!({ "from": "me" }))).unwrap();
+        assert_eq!(argv, ["messages", "search", "--from=me"]);
     }
 }

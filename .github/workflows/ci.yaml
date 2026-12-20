@@ -46,7 +46,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: target/${{ matrix.target }}/release/tgcli
+          path: |
+            target/${{ matrix.target }}/release/tgcli
+            target/${{ matrix.target }}/release/tgcli-mcp
 
   nightly:
     needs: build
@@ -62,7 +64,9 @@ jobs:
         run: |
           mkdir -p release
           cp artifacts/tgcli-linux-x86_64/tgcli release/tgcli-linux-x86_64
+          cp artifacts/tgcli-linux-x86_64/tgcli-mcp release/tgcli-mcp-linux-x86_64
           cp artifacts/tgcli-darwin-arm64/tgcli release/tgcli-darwin-arm64
+          cp artifacts/tgcli-darwin-arm64/tgcli-mcp release/tgcli-mcp-darwin-arm64
           chmod +x release/*
       - name: Update nightly release
         uses: softprops/action-gh-release@v2

@@ -40,7 +40,10 @@ fn bare_id(marked: i64) -> i64 {
     }
 }
 
-fn classify(value: &str) -> Option<Value> {
+fn classify(flag: &str, value: &str) -> Option<Value> {
+    if flag == "--from" && value.eq_ignore_ascii_case("me") {
+        return None;
+    }
     match value.parse::<i64>() {
         Ok(n) if n < 0 => Some(Value::Bare(bare_id(n))),
         Ok(_) => None,
@@ -62,7 +65,11 @@ fn find_slots(args: &[OsString]) -> Vec<Slot> {
         }
         for flag in PEER_FLAGS {
             if arg == *flag {
-                if let Some(value) = args.get(i + 1).and_then(|v| v.to_str()).and_then(classify) {
+                if let Some(value) = args
+                    .get(i + 1)
+                    .and_then(|v| v.to_str())
+                    .and_then(|v| classify(flag, v))
+                {
                     slots.push(Slot {
                         index: i + 1,
                         flag,
@@ -74,7 +81,7 @@ fn find_slots(args: &[OsString]) -> Vec<Slot> {
                 break;
             }
             if let Some(value) = arg.strip_prefix(flag).and_then(|r| r.strip_prefix('=')) {
-                if let Some(value) = classify(value) {
+                if let Some(value) = classify(flag, value) {
                     slots.push(Slot {
                         index: i,
                         flag,
@@ -206,6 +213,12 @@ mod tests {
     #[test]
     fn stops_at_double_dash() {
         let args = argv(&["tgcli", "send", "--", "--to", "@alice"]);
+        assert!(find_slots(&args).is_empty());
+    }
+
+    #[test]
+    fn keeps_from_me_literal() {
+        let args = argv(&["tgcli", "messages", "search", "--from", "me", "--from=ME"]);
         assert!(find_slots(&args).is_empty());
     }
 

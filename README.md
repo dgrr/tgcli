@@ -20,7 +20,13 @@ curl -fsSL https://raw.githubusercontent.com/dgrr/tgcli/main/install.sh | bash
 
 ```bash
 cargo build --release
-cp target/release/tgcli /usr/local/bin/
+cp target/release/tgcli target/release/tgcli-mcp /usr/local/bin/
+```
+
+To install only the MCP server binary (without CLI subcommands):
+
+```bash
+cargo install --path . --bin tgcli-mcp
 ```
 
 ## Features
@@ -37,7 +43,7 @@ cp target/release/tgcli /usr/local/bin/
 - **Profile**: Show and update your profile
 - **Folders**: Create and manage chat folders
 - **Output**: Text, markdown or `--json`
-- **Agents**: Chats by `@username` or name, JSON errors, and a built-in agent skill (`tgcli skill install`)
+- **Agents**: Chats by `@username` or name, JSON errors, a built-in agent skill (`tgcli skill install`), and an MCP server (`tgcli mcp` or standalone `tgcli-mcp`)
 
 ## Quick Start
 
@@ -117,13 +123,26 @@ tgcli sync --stream
 
 ### MCP server
 
-`tgcli mcp` runs an MCP server on stdio. Each CLI command becomes a tool (`messages_list`, `send`, `chats_show`, ...), with the same arguments as the flags. Add it to your client:
+Two ways to run the stdio MCP server:
+
+- **`tgcli-mcp`** (standalone binary): runs only the MCP server and rejects all CLI subcommands. Install only `tgcli-mcp` when you want agents restricted to MCP tools instead of running CLI commands directly.
+- **`tgcli mcp`**: starts the same MCP server from the full CLI binary.
+
+Each allowed CLI command becomes a tool (`messages_list`, `messages_search`, `send`, `chats_show`, ...) with the same arguments as the flags. Add it to your client:
+
+```json
+{ "mcpServers": { "tgcli": { "command": "tgcli-mcp" } } }
+```
+
+Or with the full binary:
 
 ```json
 { "mcpServers": { "tgcli": { "command": "tgcli", "args": ["mcp"] } } }
 ```
 
-For Claude Code: `claude mcp add tgcli -- tgcli mcp`. Pass `--store <DIR>` before `mcp` to use another account. Results are markdown unless a call sets `output` to `json` or `text`. `daemon`, `clear`, `wipe`, `messages export`, `auth password` and `auth logout` are left out.
+For Claude Code: `claude mcp add tgcli -- tgcli-mcp` (or `tgcli mcp`). Pass `--store <DIR>` to use another account. Results are markdown unless a call sets `output` to `json` or `text`. `daemon`, `clear`, `wipe`, `messages export`, `auth password` and `auth logout` are left out.
+
+For bulk reads across chats, use `messages_search` with filters (`from: "me"`, `chat`, `after`/`before`/`today`/`yesterday`, with or without a text query) or `messages_list` with a higher `limit`, after `sync` or `messages_fetch`.
 
 What makes it easier to drive from scripts and agents:
 
@@ -170,9 +189,13 @@ The daemon maintains a persistent connection to Telegram and stores messages ins
 
 ```
 src/
-  main.rs          CLI entry point (clap)
+  lib.rs           Shared CLI and MCP runtime
+  main.rs          `tgcli` CLI entry point
+  bin/
+    tgcli_mcp.rs   `tgcli-mcp` standalone MCP-only entry point
   cmd/             Command handlers
-    auth.rs        Phone → code → 2FA
+    auth.rs        Phone -> code -> 2FA
+    mcp.rs         MCP stdio server and tool registry
     sync.rs        Incremental/full sync
     chats.rs       List/search/create/join/leave/archive/pin/mute
     messages.rs    List/search/send/edit/delete/forward/download/buttons
