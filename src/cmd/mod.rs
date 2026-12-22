@@ -141,7 +141,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Export(args) => export::run(&cli, args).await,
         Command::Drafts { cmd } => drafts::run(&cli, cmd).await,
         Command::Skill { cmd } => skill::run(&cli, cmd),
-        Command::Mcp(_) => mcp::run(&cli).await,
+        Command::Mcp(args) => mcp::run(&cli, args).await,
         Command::Version => {
             version::run(&cli);
             Ok(())

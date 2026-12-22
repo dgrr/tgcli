@@ -140,7 +140,7 @@ Or with the full binary:
 { "mcpServers": { "tgcli": { "command": "tgcli", "args": ["mcp"] } } }
 ```
 
-For Claude Code: `claude mcp add tgcli -- tgcli-mcp` (or `tgcli mcp`). Pass `--store <DIR>` to use another account. Results are markdown unless a call sets `output` to `json` or `text`. `daemon`, `clear`, `wipe`, `messages export`, `auth password` and `auth logout` are left out.
+For Claude Code: `claude mcp add tgcli -- tgcli-mcp` (or `tgcli mcp`). Pass `--store <DIR>` to use another account. Pass `--human` (`tgcli-mcp --human` or `tgcli mcp --human`) to require `"<name> (<id>)"` targets (such as `"Alice Example (100200300)"`) on acting/write tools and verify the name against Telegram before running. Results are markdown unless a call sets `output` to `json` or `text`. `daemon`, `clear`, `wipe`, `messages export`, `auth password` and `auth logout` are left out.
 
 For bulk reads across chats, use `messages_search` with filters (`from: "me"`, `chat`, `after`/`before`/`today`/`yesterday`, with or without a text query) or `messages_list` with a higher `limit`, after `sync` or `messages_fetch`.
 

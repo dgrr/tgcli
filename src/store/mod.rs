@@ -40,7 +40,9 @@ pub struct Topic {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Contact {
+    pub id: i64,
     pub user_id: i64,
+    pub name: String,
     pub username: Option<String>,
     pub first_name: String,
     pub last_name: String,
@@ -1355,12 +1357,20 @@ fn row_to_chat(row: &Row) -> Result<Chat> {
 }
 
 fn row_to_contact(row: &Row) -> Result<Contact> {
+    let user_id: i64 = row.get(0)?;
+    let username: Option<String> = row.get::<Option<String>>(1)?;
+    let first_name: String = row.get(2)?;
+    let last_name: String = row.get(3)?;
+    let phone: String = row.get(4)?;
+    let name = crate::human_peer::user_full_name(&first_name, &last_name);
     Ok(Contact {
-        user_id: row.get(0)?,
-        username: row.get::<Option<String>>(1)?,
-        first_name: row.get(2)?,
-        last_name: row.get(3)?,
-        phone: row.get(4)?,
+        id: user_id,
+        user_id,
+        name,
+        username,
+        first_name,
+        last_name,
+        phone,
     })
 }
 

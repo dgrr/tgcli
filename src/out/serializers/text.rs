@@ -169,6 +169,9 @@ fn format_single(value: &Value, config: &TextConfig) -> String {
 
     if let Value::Object(obj) = value {
         for (key, val) in obj {
+            if key == "user_id" && obj.contains_key("id") {
+                continue;
+            }
             if config.skip_fields.contains(key) {
                 continue;
             }
@@ -264,6 +267,9 @@ fn auto_detect_columns(items: &[Value]) -> Vec<ColumnDef> {
 
     // Add preferred fields first (if they exist)
     for field in &preferred_order {
+        if *field == "user_id" && first.contains_key("id") {
+            continue;
+        }
         if first.contains_key(*field) {
             columns.push(ColumnDef::new(*field));
             seen.insert(*field);
@@ -272,6 +278,9 @@ fn auto_detect_columns(items: &[Value]) -> Vec<ColumnDef> {
 
     // Add remaining fields
     for key in first.keys() {
+        if key == "user_id" && first.contains_key("id") {
+            continue;
+        }
         if !seen.contains(key.as_str()) {
             // Skip internal/complex fields
             if !key.starts_with('_')

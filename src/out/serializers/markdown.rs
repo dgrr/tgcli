@@ -112,6 +112,10 @@ fn format_item(value: &Value, output: &mut String, config: &MarkdownConfig) {
 
         // Output fields as bullet points
         for (key, val) in obj {
+            // Skip duplicate user_id when id is already shown
+            if key == "user_id" && obj.contains_key("id") {
+                continue;
+            }
             // Skip fields that are used for heading or in skip list
             if config.skip_fields.contains(key) {
                 continue;

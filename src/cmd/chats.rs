@@ -215,6 +215,7 @@ pub enum ChatsCommand {
 #[derive(Serialize)]
 struct MemberInfo {
     id: i64,
+    name: String,
     username: Option<String>,
     first_name: Option<String>,
     last_name: Option<String>,
@@ -413,11 +414,18 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
 
             while let Some(participant) = participants.next().await? {
                 let user = &participant.user;
+                let first_name = user.first_name().map(|s| s.to_string());
+                let last_name = user.last_name().map(|s| s.to_string());
+                let name = crate::human_peer::user_full_name(
+                    first_name.as_deref().unwrap_or(""),
+                    last_name.as_deref().unwrap_or(""),
+                );
                 let member = MemberInfo {
                     id: user.id().bare_id_unchecked(),
+                    name,
                     username: user.username().map(|s| s.to_string()),
-                    first_name: user.first_name().map(|s| s.to_string()),
-                    last_name: user.last_name().map(|s| s.to_string()),
+                    first_name,
+                    last_name,
                     status: format_user_status(user.status()),
                     role: format_role(&participant.role),
                 };
@@ -954,6 +962,13 @@ async fn list_folder_chats(
 
     if cli.output.is_json() {
         out::write_json(&chats)?;
+    } else if cli.output.is_markdown() {
+        let folder_name = if folder_id == 1 {
+            "Archived Chats".to_string()
+        } else {
+            format!("Chats in Folder {folder_id}")
+        };
+        cli.output.write_titled(&chats, &folder_name)?;
     } else {
         let folder_name = if folder_id == 1 {
             "Archive"

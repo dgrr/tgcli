@@ -32,7 +32,7 @@ enum Value {
 const CHANNEL_MARK: i64 = 1_000_000_000_000;
 
 /// Turn a marked ID into a bare ID: `-1001234567890` to `1234567890`, `-42` to `42`.
-fn bare_id(marked: i64) -> i64 {
+pub(crate) fn bare_id(marked: i64) -> i64 {
     if marked <= -CHANNEL_MARK {
         -(marked + CHANNEL_MARK)
     } else {
@@ -139,6 +139,31 @@ fn pick(flag: &str, value: &str, matches: Vec<PeerMatch>) -> Result<i64> {
     }
 }
 
+/// Fallback for read flags when an agent passes `"<name> (<id>)"` and no chat
+/// is literally named `"<name> (<id>)"`.
+async fn resolve_named_id(flag: &str, store: &Store, raw: &str) -> Result<Option<i64>> {
+    let Some((label, id)) = crate::human_peer::split_named_id(raw) else {
+        return Ok(None);
+    };
+    let entity = if let Some(chat) = store.get_chat(id).await? {
+        Some(crate::human_peer::EntityIdentity::from_stored_chat(&chat))
+    } else {
+        store
+            .get_contact(id)
+            .await?
+            .map(|c| crate::human_peer::EntityIdentity::from_stored_contact(&c))
+    };
+    match entity {
+        Some(entity) if entity.matches_name(label) => Ok(Some(id)),
+        Some(entity) => bail!(
+            "chat name mismatch for {flag} (ID {id}): got {label:?}, actual chat is {}. Retry with {:?}.",
+            entity.actual_label(),
+            entity.retry_target()
+        ),
+        None => Ok(None),
+    }
+}
+
 /// Replace names and marked IDs in peer flags with bare numeric IDs.
 pub async fn resolve(mut args: Vec<OsString>) -> Result<Vec<OsString>> {
     let slots = find_slots(&args);
@@ -152,8 +177,16 @@ pub async fn resolve(mut args: Vec<OsString>) -> Result<Vec<OsString>> {
                     None => Store::open(&crate::expand_home(&store_from_args(&args))).await?,
                 };
                 let matches = opened.find_peers(name).await?;
+                let picked = if matches.is_empty() {
+                    match resolve_named_id(slot.flag, &opened, name).await? {
+                        Some(id) => Ok(id),
+                        None => pick(slot.flag, name, matches),
+                    }
+                } else {
+                    pick(slot.flag, name, matches)
+                };
                 store = Some(opened);
-                pick(slot.flag, name, matches)?
+                picked?
             }
         };
         args[slot.index] = if slot.inline {
@@ -254,6 +287,67 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("tgcli sync"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolves_named_id_without_shadowing_literal_parentheses_title() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().to_string_lossy().to_string();
+        let store = Store::open(&path).await?;
+        store
+            .upsert_chat(500, "group", "Ops (2026)", None, None, false, None, false)
+            .await?;
+        store
+            .upsert_chat(
+                20,
+                "user",
+                "Alice Example",
+                Some("alice_ex"),
+                None,
+                false,
+                None,
+                false,
+            )
+            .await?;
+        drop(store);
+
+        let out = resolve(argv(&[
+            "tgcli",
+            "--store",
+            &path,
+            "chats",
+            "show",
+            "--chat",
+            "Ops (2026)",
+        ]))
+        .await?;
+        assert_eq!(out[6], OsString::from("500"));
+
+        let out2 = resolve(argv(&[
+            "tgcli",
+            "--store",
+            &path,
+            "chats",
+            "show",
+            "--chat",
+            "Alice Example (20)",
+        ]))
+        .await?;
+        assert_eq!(out2[6], OsString::from("20"));
+
+        let mismatch = resolve(argv(&[
+            "tgcli",
+            "--store",
+            &path,
+            "chats",
+            "show",
+            "--chat",
+            "Bob Sample (20)",
+        ]))
+        .await
+        .unwrap_err();
+        assert!(mismatch.to_string().contains("Alice Example"));
         Ok(())
     }
 }

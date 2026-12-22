@@ -34,6 +34,7 @@ pub enum UsersCommand {
 #[derive(Serialize)]
 struct UserInfo {
     id: i64,
+    name: String,
     first_name: Option<String>,
     last_name: Option<String>,
     username: Option<String>,
@@ -86,10 +87,17 @@ async fn show_user(cli: &Cli, user_id: i64) -> Result<()> {
         _ => None,
     });
 
+    let first_name = user.and_then(|u| u.first_name.clone());
+    let last_name = user.and_then(|u| u.last_name.clone());
+    let name = crate::human_peer::user_full_name(
+        first_name.as_deref().unwrap_or(""),
+        last_name.as_deref().unwrap_or(""),
+    );
     let info = UserInfo {
         id: full.id,
-        first_name: user.and_then(|u| u.first_name.clone()),
-        last_name: user.and_then(|u| u.last_name.clone()),
+        name,
+        first_name,
+        last_name,
         username: user.and_then(|u| u.username.clone()),
         phone: user.and_then(|u| u.phone.clone()),
         bio: full.about.clone(),

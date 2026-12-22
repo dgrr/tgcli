@@ -1937,7 +1937,7 @@ impl App {
 
     /// Fetch archived dialogs (folder_id=1) using raw API.
     /// Returns a Vec of Peer objects (resolved from users/chats).
-    async fn fetch_archived_dialogs(&self) -> Result<Vec<Peer>> {
+    pub(crate) async fn fetch_archived_dialogs(&self) -> Result<Vec<Peer>> {
         let mut all_peers = Vec::new();
         let mut offset_date = 0i32;
         let mut offset_id = 0i32;

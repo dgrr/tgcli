@@ -2,6 +2,7 @@ mod app;
 mod cmd;
 mod error;
 mod help;
+mod human_peer;
 mod out;
 mod peer_args;
 mod shutdown;
@@ -108,8 +109,8 @@ pub fn is_mcp_worker() -> bool {
 }
 
 /// Run the standalone MCP server (`tgcli-mcp`).
-pub async fn run_mcp_server(store: String) -> anyhow::Result<()> {
-    cmd::mcp::run_server(store, cmd::mcp::ExecMode::McpWorker).await
+pub async fn run_mcp_server(store: String, human: bool) -> anyhow::Result<()> {
+    cmd::mcp::run_server(store, cmd::mcp::ExecMode::McpWorker, human).await
 }
 
 /// Execute a single MCP tool call inside a `tgcli-mcp` worker child process.
@@ -162,6 +163,14 @@ async fn run_args(args: Vec<OsString>, mcp_only: bool) {
     });
 
     let json_output = cli.output.is_json();
+    if let Ok(raw_checks) = std::env::var(human_peer::VERIFY_PEERS_ENV) {
+        if let Err(e) = human_peer::verify_cli_peers(&cli, &raw_checks).await {
+            if shutdown.is_triggered() {
+                std::process::exit(0);
+            }
+            report_error(&e, json_output);
+        }
+    }
     if let Err(e) = cmd::run(cli).await {
         // Don't report error if we're shutting down gracefully
         if shutdown.is_triggered() {

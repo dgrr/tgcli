@@ -7,6 +7,7 @@
 //! in-process. Calls run one at a time so two children never share the
 //! session database.
 
+use crate::human_peer::{parse_human_peer_arg, PeerCheck, VERIFY_PEERS_ENV};
 use crate::Cli;
 use anyhow::{Context, Result};
 use clap::{ArgAction, Command};
@@ -20,8 +21,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::AbortHandle;
 
-#[derive(clap::Args, Debug, Clone)]
-pub struct McpArgs {}
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct McpArgs {
+    /// Require "<name> (<id>)" targets on write tools and verify them against Telegram
+    #[arg(long)]
+    pub human: bool,
+}
 
 /// Protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -37,6 +42,24 @@ or that cannot be undone (sending, editing, deleting, reacting, joining, leaving
 pressing bot buttons) and show them the exact text and recipient first. If a tool says the \
 session is not authenticated, log in with auth_start and auth_code, asking the user for \
 each value.";
+
+const HUMAN_INSTRUCTIONS: &str = "Read and send Telegram only through these tools. Do not run \
+the tgcli binary or read its SQLite store or data folder directly; the store can be stale and \
+bypasses the server's checks. For bulk reads across chats, use messages_search with its \
+from/chat/date filters, or messages_list with a higher limit, after sync or messages_fetch. \
+Reads (chats_list, messages_list, messages_search) use the local database: run sync first, \
+or a reader sees stale data. Read tools (chats_list, chats_show, chats_search, contacts_list, \
+users_show) return each peer's numeric id and exact name (pass output: \"json\" for structured \
+JSON). On read tools, chat, user, from and ignore take a numeric ID, an @username or an exact \
+chat name (from also takes \"me\"). On acting/write tools (send, messages_edit, \
+messages_delete, messages_forward, messages_pin, chats_ban, etc.), peer targets (chat, to, \
+user, chat_id, include) must be formatted as \"<name> (<id>)\" (for example \
+\"Alice Example (100200300)\" or \"Core Team (400500600)\") so approval cards show who is \
+affected; the server resolves <id> on Telegram and rejects mismatches. Ask the user before \
+anything others can see or that cannot be undone (sending, editing, deleting, reacting, \
+joining, leaving, banning, pressing bot buttons) and show them the exact text and recipient \
+first. If a tool says the session is not authenticated, log in with auth_start and auth_code, \
+asking the user for each value.";
 
 /// Commands that are not tools: long-running, interactive, local setup, or
 /// wiping data. `auth` is listed by leaf so `auth status|start|code` stay.
@@ -93,6 +116,8 @@ struct Param {
     required: bool,
     help: String,
     choices: Vec<String>,
+    /// True in `--human` mode when values must be `"<name> (<id>)"` and verified on Telegram.
+    human_peer: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -157,8 +182,8 @@ impl Tool {
         })
     }
 
-    /// The argv after the global options, or a message for the model.
-    fn argv(&self, args: &Map<String, Value>) -> Result<Vec<String>, String> {
+    /// The argv after the global options, plus any `--human` peer checks, or a message for the model.
+    fn prepare(&self, args: &Map<String, Value>) -> Result<(Vec<String>, Vec<PeerCheck>), String> {
         for key in args.keys() {
             if key != "output" && !self.params.iter().any(|p| &p.name == key) {
                 return Err(format!("unknown argument `{key}` for {}", self.name));
@@ -166,6 +191,7 @@ impl Tool {
         }
         let mut argv = self.path.clone();
         let mut positionals = Vec::new();
+        let mut checks = Vec::new();
         for p in &self.params {
             let Some(value) = args.get(&p.name).filter(|v| !v.is_null()) else {
                 if p.required {
@@ -184,13 +210,22 @@ impl Tool {
                     .iter()
                     .map(|v| scalar(&p.name, v))
                     .collect::<Result<Vec<_>, _>>()?,
+                (Kind::List, _) => return Err(format!("`{}` must be an array", p.name)),
                 (_, v) => vec![scalar(&p.name, v)?],
             };
             for v in values {
+                let resolved = if p.human_peer {
+                    let (bare_id, check) =
+                        parse_human_peer_arg(&p.name, &v).map_err(|e| e.to_string())?;
+                    checks.push(check);
+                    bare_id.to_string()
+                } else {
+                    v
+                };
                 match &p.flag {
                     // `--flag=value` keeps values that start with `-` intact.
-                    Some(flag) => argv.push(format!("--{flag}={v}")),
-                    None => positionals.push(v),
+                    Some(flag) => argv.push(format!("--{flag}={resolved}")),
+                    None => positionals.push(resolved),
                 }
             }
         }
@@ -198,7 +233,12 @@ impl Tool {
             argv.push("--".into());
             argv.extend(positionals);
         }
-        Ok(argv)
+        Ok((argv, checks))
+    }
+
+    #[cfg(test)]
+    fn argv(&self, args: &Map<String, Value>) -> Result<Vec<String>, String> {
+        self.prepare(args).map(|(argv, _)| argv)
     }
 }
 
@@ -212,13 +252,13 @@ fn scalar(name: &str, value: &Value) -> Result<String, String> {
 }
 
 /// One tool per leaf subcommand that is not in [`DENIED`].
-fn tools(root: &Command) -> Vec<Tool> {
+fn tools(root: &Command, human: bool) -> Vec<Tool> {
     let mut out = Vec::new();
-    collect(root, &mut Vec::new(), &mut out);
+    collect(root, &mut Vec::new(), human, &mut out);
     out
 }
 
-fn collect(cmd: &Command, path: &mut Vec<String>, out: &mut Vec<Tool>) {
+fn collect(cmd: &Command, path: &mut Vec<String>, human: bool, out: &mut Vec<Tool>) {
     for sub in cmd.get_subcommands() {
         let name = sub.get_name();
         if name == "help" || sub.is_hide_set() {
@@ -233,37 +273,130 @@ fn collect(cmd: &Command, path: &mut Vec<String>, out: &mut Vec<Tool>) {
             // Plain `auth` prompts at a terminal, so it is not a tool.
             let standalone = !sub.has_subcommands() || !sub.is_subcommand_required_set();
             if standalone && path.as_slice() != ["auth"] {
-                out.push(tool(sub, path));
+                out.push(tool(sub, path, human));
             }
-            collect(sub, path, out);
+            collect(sub, path, human, out);
         }
         path.pop();
     }
 }
 
-fn tool(cmd: &Command, path: &[String]) -> Tool {
+fn is_acting_tool(path: &[String], read_only: bool) -> bool {
+    if read_only {
+        return false;
+    }
+    let segs: Vec<&str> = path.iter().map(String::as_str).collect();
+    !matches!(
+        segs.as_slice(),
+        ["sync", ..] | ["messages", "fetch"] | ["messages", "download"]
+    )
+}
+
+fn is_extra_peer_arg(path: &[String], arg_id: &str) -> bool {
+    let segs: Vec<&str> = path.iter().map(String::as_str).collect();
+    matches!(
+        (segs.as_slice(), arg_id),
+        (["chats", "delete"], "chat_id") | (["folders", "create"], "include")
+    )
+}
+
+fn human_param_help(name: &str, kind: Kind, base_help: &str) -> String {
+    let mut stem = base_help.trim();
+    for suffix in [
+        "; also takes @username or exact name",
+        ", @username or exact name",
+        " (as --chat it also takes an @username or exact name)",
+        " (as --user it also takes an @username or exact name)",
+    ] {
+        if let Some(stripped) = stem.strip_suffix(suffix) {
+            stem = stripped;
+            break;
+        }
+    }
+    let stem = stem.trim_end_matches('.');
+    match (kind, name) {
+        (Kind::List, _) => format!(
+            "{stem}. Each item must be \"<name> (<id>)\" \
+             (for example \"Core Team (400500600)\"), verified against Telegram before running."
+        ),
+        (_, "user") => format!(
+            "{stem} in \"<name> (<id>)\" format \
+             (for example \"Alice Example (100200300)\" or \"@alice (100200300)\"), \
+             verified against Telegram before running."
+        ),
+        _ => format!(
+            "{stem} in \"<name> (<id>)\" format \
+             (for example \"Core Team (400500600)\" or \"Alice Example (100200300)\"), \
+             verified against Telegram before running."
+        ),
+    }
+}
+
+fn format_param_list(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        many => {
+            let (last, head) = many.split_last().unwrap_or((&quoted[0], &[]));
+            format!("{}, and {last}", head.join(", "))
+        }
+    }
+}
+
+fn human_tool_description(base: &str, peer_params: &[&str]) -> String {
+    if peer_params.is_empty() {
+        return base.to_string();
+    }
+    let params = format_param_list(peer_params);
+    let note = format!(
+        "Human verification: pass {params} as \"<name> (<id>)\" where <name> matches \
+         the Telegram chat title (or @username / \"title (@username)\") for groups and \
+         channels, or the user's full name (or @username / \"Full Name (@username)\") \
+         for private chats. The numeric <id> is authoritative and verified before running."
+    );
+    if base.is_empty() {
+        note
+    } else if base.ends_with('.') {
+        format!("{base} {note}")
+    } else {
+        format!("{base}. {note}")
+    }
+}
+
+fn tool(cmd: &Command, path: &[String], human: bool) -> Tool {
     let leaf = path.last().map(String::as_str).unwrap_or_default();
-    let params = cmd
+    let read_only = READ_ONLY.contains(&leaf) || READ_ONLY_PATHS.iter().any(|p| path == *p);
+    let destructive = DESTRUCTIVE.contains(&leaf) || DESTRUCTIVE_PATHS.iter().any(|p| path == *p);
+    let enforce_human_peers = human && is_acting_tool(path, read_only);
+    let params: Vec<Param> = cmd
         .get_arguments()
         .filter(|a| !a.is_hide_set() && !GLOBAL_IDS.contains(&a.get_id().as_str()))
-        .map(param)
+        .map(|a| param(a, path, enforce_human_peers))
         .collect();
-    let description = cmd
+    let base_description = cmd
         .get_long_about()
         .or_else(|| cmd.get_about())
         .map(|s| s.to_string())
         .unwrap_or_default();
+    let human_names: Vec<&str> = params
+        .iter()
+        .filter(|p| p.human_peer)
+        .map(|p| p.name.as_str())
+        .collect();
+    let description = human_tool_description(&base_description, &human_names);
     Tool {
         name: path.join("_").replace('-', "_"),
         path: path.to_vec(),
         description,
         params,
-        read_only: READ_ONLY.contains(&leaf) || READ_ONLY_PATHS.iter().any(|p| path == *p),
-        destructive: DESTRUCTIVE.contains(&leaf) || DESTRUCTIVE_PATHS.iter().any(|p| path == *p),
+        read_only,
+        destructive,
     }
 }
 
-fn param(arg: &clap::Arg) -> Param {
+fn param(arg: &clap::Arg, path: &[String], enforce_human_peers: bool) -> Param {
     let long = arg.get_long().map(str::to_string);
     // `chats show --id` also answers to `--chat`, which takes names.
     let peer = long
@@ -277,10 +410,12 @@ fn param(arg: &clap::Arg) -> Param {
         )
         .find(|f| PEER_FLAGS.contains(&f.as_str()));
     let flag = peer.clone().or(long);
+    let human_peer =
+        enforce_human_peers && (peer.is_some() || is_extra_peer_arg(path, arg.get_id().as_str()));
     let kind = match arg.get_action() {
         ArgAction::SetTrue => Kind::Bool,
         ArgAction::Append => Kind::List,
-        _ if peer.is_some() => Kind::String,
+        _ if peer.is_some() || human_peer => Kind::String,
         _ if is_integer(arg) => Kind::Integer,
         _ => Kind::String,
     };
@@ -294,7 +429,12 @@ fn param(arg: &clap::Arg) -> Param {
         .filter(|v| !v.is_hide_set())
         .map(|v| v.get_name().to_string())
         .collect();
-    let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+    let base_help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+    let help = if human_peer {
+        human_param_help(&name, kind, &base_help)
+    } else {
+        base_help
+    };
     Param {
         name,
         flag,
@@ -302,6 +442,7 @@ fn param(arg: &clap::Arg) -> Param {
         required: arg.is_required_set(),
         help,
         choices,
+        human_peer,
     }
 }
 
@@ -378,16 +519,28 @@ impl Runner {
             Some(Value::String(s)) if OUTPUT_FORMATS.contains(&s.as_str()) => s,
             Some(_) => return Ok(tool_error("`output` must be markdown, json or text")),
         };
-        let argv = match tool.argv(args) {
-            Ok(argv) => argv,
+        let (argv, checks) = match tool.prepare(args) {
+            Ok(prepared) => prepared,
             Err(msg) => return Ok(tool_error(&msg)),
+        };
+        let checks_payload = if checks.is_empty() {
+            None
+        } else {
+            match serde_json::to_string(&checks) {
+                Ok(s) => Some(s),
+                Err(e) => return Ok(tool_error(&format!("could not encode peer checks: {e}"))),
+            }
         };
 
         let _guard = self.lock.lock().await;
         let result = match self.mode {
             ExecMode::Cli => {
-                tokio::process::Command::new(&self.exe)
-                    .arg(format!("--store={}", self.store))
+                let mut cmd = tokio::process::Command::new(&self.exe);
+                cmd.env_remove(VERIFY_PEERS_ENV);
+                if let Some(ref payload) = checks_payload {
+                    cmd.env(VERIFY_PEERS_ENV, payload);
+                }
+                cmd.arg(format!("--store={}", self.store))
                     .arg(format!("--output={output}"))
                     .args(&argv)
                     .stdin(Stdio::null())
@@ -407,8 +560,12 @@ impl Runner {
                     Ok(bytes) => bytes,
                     Err(e) => return Ok(tool_error(&format!("could not encode tool args: {e}"))),
                 };
-                match tokio::process::Command::new(&self.exe)
-                    .env(WORKER_ENV, "1")
+                let mut cmd = tokio::process::Command::new(&self.exe);
+                cmd.env(WORKER_ENV, "1").env_remove(VERIFY_PEERS_ENV);
+                if let Some(ref checks_json) = checks_payload {
+                    cmd.env(VERIFY_PEERS_ENV, checks_json);
+                }
+                match cmd
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
@@ -489,11 +646,16 @@ fn response(id: &Value, result: Result<Value, RpcError>) -> Value {
     }
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, human: bool) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = asked
         .filter(|v| PROTOCOL_VERSIONS.contains(v))
         .unwrap_or(PROTOCOL_VERSIONS[0]);
+    let instructions = if human {
+        HUMAN_INSTRUCTIONS
+    } else {
+        INSTRUCTIONS
+    };
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": {} },
@@ -502,17 +664,17 @@ fn initialize(params: &Value) -> Value {
             "title": "tgcli",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions,
     })
 }
 
-pub async fn run(cli: &Cli) -> Result<()> {
-    run_server(cli.store_dir(), ExecMode::Cli).await
+pub async fn run(cli: &Cli, args: &McpArgs) -> Result<()> {
+    run_server(cli.store_dir(), ExecMode::Cli, args.human).await
 }
 
-pub async fn run_server(store: String, mode: ExecMode) -> Result<()> {
+pub async fn run_server(store: String, mode: ExecMode, human: bool) -> Result<()> {
     let exe = std::env::current_exe().context("cannot find the tgcli binary")?;
-    let tools = tools(&crate::help::command());
+    let tools = tools(&crate::help::command(), human);
     let tool_list: Vec<Value> = tools.iter().map(Tool::to_json).collect();
     let runner = Arc::new(Runner {
         exe,
@@ -570,7 +732,7 @@ pub async fn run_server(store: String, mode: ExecMode) -> Result<()> {
             continue;
         }
         let reply = match method {
-            "initialize" => Ok(initialize(&params)),
+            "initialize" => Ok(initialize(&params, human)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_list })),
             "tools/call" => {
@@ -608,7 +770,7 @@ mod tests {
     use super::*;
 
     fn all() -> HashMap<String, Tool> {
-        tools(&crate::help::command())
+        tools(&crate::help::command(), false)
             .into_iter()
             .map(|t| (t.name.clone(), t))
             .collect()
@@ -647,7 +809,7 @@ mod tests {
 
     #[test]
     fn names_are_unique() {
-        let list = tools(&crate::help::command());
+        let list = tools(&crate::help::command(), false);
         assert_eq!(list.len(), all().len());
     }
 
@@ -718,15 +880,15 @@ mod tests {
 
     #[test]
     fn initialize_negotiates_version() {
-        let known = initialize(&json!({ "protocolVersion": "2025-03-26" }));
+        let known = initialize(&json!({ "protocolVersion": "2025-03-26" }), false);
         assert_eq!(known["protocolVersion"], "2025-03-26");
-        let unknown = initialize(&json!({ "protocolVersion": "1999-01-01" }));
+        let unknown = initialize(&json!({ "protocolVersion": "1999-01-01" }), false);
         assert_eq!(unknown["protocolVersion"], PROTOCOL_VERSIONS[0]);
     }
 
     #[test]
     fn initialize_includes_instructions() {
-        let res = initialize(&json!({ "protocolVersion": PROTOCOL_VERSIONS[0] }));
+        let res = initialize(&json!({ "protocolVersion": PROTOCOL_VERSIONS[0] }), false);
         let instructions = res["instructions"]
             .as_str()
             .expect("initialize result should include instructions");
@@ -764,5 +926,181 @@ mod tests {
         );
         let argv = search.argv(&args(json!({ "from": "me" }))).unwrap();
         assert_eq!(argv, ["messages", "search", "--from=me"]);
+    }
+
+    fn all_human() -> HashMap<String, Tool> {
+        tools(&crate::help::command(), true)
+            .into_iter()
+            .map(|t| (t.name.clone(), t))
+            .collect()
+    }
+
+    #[test]
+    fn human_mode_enforces_named_ids_on_every_acting_peer_tool() {
+        let normal = all();
+        let human = all_human();
+
+        assert!(normal
+            .values()
+            .flat_map(|t| &t.params)
+            .all(|p| !p.human_peer));
+        assert_eq!(
+            normal["chats_delete"]
+                .params
+                .iter()
+                .find(|p| p.name == "chat_id")
+                .map(|p| p.kind),
+            Some(Kind::Integer)
+        );
+
+        for (tool_name, expected_params) in [
+            ("send", &["to"][..]),
+            ("messages_edit", &["chat"][..]),
+            ("messages_delete", &["chat"][..]),
+            ("messages_forward", &["chat", "to"][..]),
+            ("messages_pin", &["chat"][..]),
+            ("messages_unpin", &["chat"][..]),
+            ("messages_react", &["chat"][..]),
+            ("messages_click", &["chat"][..]),
+            ("polls_create", &["chat"][..]),
+            ("polls_vote", &["chat"][..]),
+            ("read", &["chat"][..]),
+            ("typing", &["chat"][..]),
+            ("drafts_clear", &["chat"][..]),
+            ("chats_delete", &["chat_id"][..]),
+            ("chats_archive", &["chat"][..]),
+            ("chats_unarchive", &["chat"][..]),
+            ("chats_pin", &["chat"][..]),
+            ("chats_unpin", &["chat"][..]),
+            ("chats_leave", &["chat"][..]),
+            ("chats_invite_link", &["chat"][..]),
+            ("chats_mute", &["chat"][..]),
+            ("chats_unmute", &["chat"][..]),
+            ("chats_ban", &["chat", "user"][..]),
+            ("chats_add", &["chat", "user"][..]),
+            ("chats_kick", &["chat", "user"][..]),
+            ("chats_unban", &["chat", "user"][..]),
+            ("chats_promote", &["chat", "user"][..]),
+            ("chats_demote", &["chat", "user"][..]),
+            ("folders_create", &["include"][..]),
+            ("folders_add", &["chat"][..]),
+            ("folders_remove", &["chat"][..]),
+            ("users_block", &["user"][..]),
+            ("users_unblock", &["user"][..]),
+        ] {
+            let tool = &human[tool_name];
+            let got: Vec<&str> = tool
+                .params
+                .iter()
+                .filter(|p| p.human_peer)
+                .map(|p| p.name.as_str())
+                .collect();
+            assert_eq!(
+                got, expected_params,
+                "unexpected human params on {tool_name}"
+            );
+            assert!(
+                tool.description.contains("\"<name> (<id>)\""),
+                "{tool_name} description missing human-mode note: {}",
+                tool.description
+            );
+            for param_name in expected_params {
+                let p = tool.params.iter().find(|p| p.name == *param_name).unwrap();
+                assert!(
+                    matches!(p.kind, Kind::String | Kind::List),
+                    "{tool_name}.{param_name} must accept strings in --human mode"
+                );
+                assert!(
+                    p.help.contains("\"<name> (<id>)\""),
+                    "{tool_name}.{param_name} help missing format note: {}",
+                    p.help
+                );
+                assert!(
+                    !p.help.contains("also takes @username or exact name"),
+                    "{tool_name}.{param_name} help still advertises bare names: {}",
+                    p.help
+                );
+            }
+        }
+
+        for read_or_sync in [
+            "chats_list",
+            "chats_show",
+            "chats_members",
+            "messages_list",
+            "messages_search",
+            "messages_show",
+            "messages_context",
+            "messages_latest",
+            "messages_buttons",
+            "messages_fetch",
+            "messages_download",
+            "sync",
+            "sync_chats",
+            "sync_msgs",
+            "contacts_show",
+            "users_show",
+            "topics_list",
+            "export",
+        ] {
+            let tool = &human[read_or_sync];
+            assert!(
+                tool.params.iter().all(|p| !p.human_peer),
+                "{read_or_sync} should not enforce human write checks"
+            );
+        }
+
+        let init = initialize(&json!({ "protocolVersion": PROTOCOL_VERSIONS[0] }), true);
+        let instructions = init["instructions"].as_str().unwrap();
+        assert!(instructions.contains("\"<name> (<id>)\""));
+    }
+
+    #[test]
+    fn human_mode_prepare_extracts_ids_and_checks_and_rejects_bare_names() {
+        let human = all_human();
+
+        let (argv, checks) = human["messages_forward"]
+            .prepare(&args(json!({
+                "chat": "Ops (Prod) (400500600)",
+                "id": 77,
+                "to": "Alice Example (@alice_ex) (100200300)",
+            })))
+            .unwrap();
+        assert_eq!(
+            argv,
+            [
+                "messages",
+                "forward",
+                "--chat=400500600",
+                "--id=77",
+                "--to=100200300",
+            ]
+        );
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0].param, "chat");
+        assert_eq!(checks[0].id, 400500600);
+        assert_eq!(checks[0].provided_name.as_deref(), Some("Ops (Prod)"));
+        assert_eq!(checks[1].param, "to");
+        assert_eq!(checks[1].id, 100200300);
+        assert_eq!(
+            checks[1].provided_name.as_deref(),
+            Some("Alice Example (@alice_ex)")
+        );
+
+        let (archive_argv, archive_checks) = human["chats_archive"]
+            .prepare(&args(json!({
+                "chat": ["Team A (10)", "Team B (20)"],
+            })))
+            .unwrap();
+        assert_eq!(archive_argv, ["chats", "archive", "--chat=10", "--chat=20"]);
+        assert_eq!(archive_checks.len(), 2);
+
+        let err = human["send"]
+            .prepare(&args(json!({
+                "to": "@alice_ex",
+                "message": "hello",
+            })))
+            .unwrap_err();
+        assert!(err.contains("\"<name> (<id>)\""), "{err}");
     }
 }

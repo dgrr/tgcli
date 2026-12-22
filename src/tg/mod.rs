@@ -49,7 +49,7 @@ pub struct TgClient {
     pub client: Client,
     #[allow(dead_code)]
     pub session: Arc<SqliteSession>,
-    pool_handle: tokio::task::JoinHandle<()>,
+    pool_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl TgClient {
@@ -87,17 +87,28 @@ impl TgClient {
             TgClient {
                 client,
                 session,
-                pool_handle,
+                pool_handle: Some(pool_handle),
             },
             updates,
         ))
+    }
+
+    /// Disconnect and wait for the background sender pool to release its session handle.
+    pub async fn close(mut self) {
+        self.client.disconnect();
+        if let Some(handle) = self.pool_handle.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
     }
 }
 
 impl Drop for TgClient {
     fn drop(&mut self) {
         self.client.disconnect();
-        self.pool_handle.abort();
+        if let Some(handle) = self.pool_handle.take() {
+            handle.abort();
+        }
     }
 }
 
