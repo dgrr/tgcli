@@ -1,8 +1,9 @@
 use crate::cloud::{self, Source};
+use crate::cmd::messages::start_of_day;
 use crate::store::{self, Store};
 use crate::Cli;
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Local, TimeZone, Utc};
 use clap::{Args, ValueEnum};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -439,13 +440,11 @@ fn parse_date(s: &str) -> Result<DateTime<Utc>> {
 
     // Handle relative time expressions
     if s_lower == "today" {
-        let today = Local::now().date_naive();
-        return Ok(today.and_time(NaiveTime::MIN).and_utc());
+        return start_of_day(&Local, Local::now().date_naive());
     }
 
     if s_lower == "yesterday" {
-        let yesterday = Local::now().date_naive() - Duration::days(1);
-        return Ok(yesterday.and_time(NaiveTime::MIN).and_utc());
+        return start_of_day(&Local, Local::now().date_naive() - Duration::days(1));
     }
 
     // Try RFC3339 first

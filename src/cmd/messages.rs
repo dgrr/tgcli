@@ -888,20 +888,31 @@ fn resolve_time_bounds(
     })
 }
 
+/// When `date` begins in `zone`. Where a clock change skips midnight, the day
+/// begins at the first hour that exists.
+pub(crate) fn start_of_day<Z: chrono::TimeZone>(
+    zone: &Z,
+    date: chrono::NaiveDate,
+) -> Result<DateTime<Utc>> {
+    (0..24)
+        .filter_map(|hour| date.and_hms_opt(hour, 0, 0))
+        .find_map(|time| zone.from_local_datetime(&time).earliest())
+        .map(|time| time.with_timezone(&Utc))
+        .ok_or_else(|| anyhow::anyhow!("{date} has no valid start in the local time zone"))
+}
+
 fn parse_time(s: &str) -> Result<DateTime<Utc>> {
-    use chrono::{Duration, Local, NaiveTime, TimeZone};
+    use chrono::{Duration, Local, TimeZone};
 
     let s_lower = s.to_lowercase();
 
     // Handle relative time expressions
     if s_lower == "today" {
-        let today = Local::now().date_naive();
-        return Ok(today.and_time(NaiveTime::MIN).and_utc());
+        return start_of_day(&Local, Local::now().date_naive());
     }
 
     if s_lower == "yesterday" {
-        let yesterday = Local::now().date_naive() - Duration::days(1);
-        return Ok(yesterday.and_time(NaiveTime::MIN).and_utc());
+        return start_of_day(&Local, Local::now().date_naive() - Duration::days(1));
     }
 
     // Handle "N days ago", "N weeks ago", "N months ago", "N hours ago"
@@ -989,4 +1000,29 @@ fn parse_time(s: &str) -> Result<DateTime<Utc>> {
          - Relative: today, yesterday, 1 week ago, 3 days ago, 2 hours ago",
         s
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{FixedOffset, Local, NaiveDate};
+
+    #[test]
+    fn days_start_at_local_midnight() -> Result<()> {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 30).expect("valid date");
+        for (offset_hours, expected) in [
+            (1, "2026-12-29T23:00:00Z"),
+            (0, "2026-12-30T00:00:00Z"),
+            (-5, "2026-12-30T05:00:00Z"),
+        ] {
+            let zone = FixedOffset::east_opt(offset_hours * 3600).expect("valid offset");
+            assert_eq!(
+                start_of_day(&zone, date)?,
+                expected.parse::<DateTime<Utc>>()?
+            );
+        }
+        let today = parse_time("today")?.with_timezone(&Local);
+        assert_eq!(today.format("%H:%M:%S").to_string(), "00:00:00");
+        Ok(())
+    }
 }
