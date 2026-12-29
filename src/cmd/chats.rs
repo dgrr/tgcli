@@ -1,6 +1,7 @@
 use crate::app::App;
+use crate::cloud::{self, Source};
 use crate::out;
-use crate::store::Store;
+use crate::store::{Chat, Store};
 use crate::Cli;
 use anyhow::Result;
 use clap::{ArgAction, Subcommand};
@@ -22,18 +23,24 @@ pub enum ChatsCommand {
         /// Filter by folder ID (fetches from Telegram API)
         #[arg(long)]
         folder: Option<i32>,
-        /// Show only archived chats (from local DB, or API with --folder 1)
+        /// Show only archived chats
         #[arg(long)]
         archived: bool,
-        /// Show only non-archived chats (local DB filter)
+        /// Show only non-archived chats
         #[arg(long, conflicts_with = "archived")]
         active: bool,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
     /// Show a single chat
     Show {
         /// Chat ID (as --chat it also takes an @username or exact name)
         #[arg(long, visible_alias = "chat")]
         id: i64,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
     /// Delete a chat from local database
     Delete {
@@ -261,16 +268,27 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
             folder,
             archived,
             active,
+            source,
         } => {
+            let explicit_local = *source == Some(Source::Local);
+            let source = Source::pick(*source, false, "")?;
             // Use unlimited (i64::MAX) if no limit specified
             let effective_limit = limit.unwrap_or(i64::MAX);
 
             // If filtering by folder, fetch from Telegram API
             if let Some(fid) = folder {
+                if explicit_local {
+                    anyhow::bail!(
+                        "--folder reads from Telegram; it cannot be used with --source local"
+                    );
+                }
+                // Folder 1 is the archive, so these filters contradict the folder.
+                if (*archived && *fid != 1) || (*active && *fid == 1) {
+                    anyhow::bail!("--folder {fid} cannot be combined with --archived or --active");
+                }
                 // Fetch chats from folder via Telegram API
                 list_folder_chats(cli, &store, *fid, query.as_deref(), effective_limit).await?;
             } else {
-                // Use local store with optional archived filter
                 let archived_filter = if *archived {
                     Some(true)
                 } else if *active {
@@ -278,9 +296,24 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
                 } else {
                     None // Show all chats
                 };
-                let chats = store
-                    .list_chats(query.as_deref(), effective_limit, archived_filter)
-                    .await?;
+                let chats = match source {
+                    Source::Local => {
+                        store
+                            .list_chats(query.as_deref(), effective_limit, archived_filter)
+                            .await?
+                    }
+                    Source::Cloud => {
+                        let app = cloud::connect(cli).await?;
+                        let result = cloud::list_chats(
+                            &app,
+                            query.as_deref(),
+                            effective_limit,
+                            archived_filter,
+                        )
+                        .await;
+                        cache_and_close(app, &store, result).await?
+                    }
+                };
 
                 if cli.output.is_json() {
                     out::write_json(&chats)?;
@@ -298,8 +331,15 @@ pub async fn run(cli: &Cli, cmd: &ChatsCommand) -> Result<()> {
                 }
             }
         }
-        ChatsCommand::Show { id } => {
-            let chat = store.get_chat(*id).await?;
+        ChatsCommand::Show { id, source } => {
+            let chat = match Source::pick(*source, false, "")? {
+                Source::Local => store.get_chat(*id).await?,
+                Source::Cloud => {
+                    let app = cloud::connect(cli).await?;
+                    let result = cloud::show_chat(&app, *id).await.map(|chat| vec![chat]);
+                    cache_and_close(app, &store, result).await?.pop()
+                }
+            };
             match chat {
                 Some(c) => {
                     cli.output.write(&c)?;
@@ -822,6 +862,18 @@ fn parse_expire_duration(duration: &str) -> Result<i32> {
     Ok((now.timestamp() + secs) as i32)
 }
 
+/// Cache chats read from Telegram and disconnect.
+async fn cache_and_close(app: App, store: &Store, result: Result<Vec<Chat>>) -> Result<Vec<Chat>> {
+    if let Ok(chats) = &result {
+        let entry = cloud::CacheEntry {
+            chats,
+            ..Default::default()
+        };
+        cloud::cache(&app, store, entry).await;
+    }
+    cloud::close(app, result).await
+}
+
 /// List chats from a specific folder
 async fn list_folder_chats(
     cli: &Cli,
@@ -858,7 +910,16 @@ async fn list_folder_chats(
     // Extract chats from the response
     let (dialogs, users, chat_list) = match result {
         tl::enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.users, d.chats),
-        tl::enums::messages::Dialogs::Slice(d) => (d.dialogs, d.users, d.chats),
+        tl::enums::messages::Dialogs::Slice(d) => {
+            let returned = d.dialogs.len();
+            if (returned as i64) < i64::from(d.count).min(limit) {
+                eprintln!(
+                    "Note: Incomplete: read {returned} of {} chats in folder {folder_id}",
+                    d.count
+                );
+            }
+            (d.dialogs, d.users, d.chats)
+        }
         tl::enums::messages::Dialogs::NotModified(_) => {
             if cli.output.is_json() {
                 out::write_json(&Vec::<FolderChat>::new())?;

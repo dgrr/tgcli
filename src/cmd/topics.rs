@@ -1,7 +1,9 @@
 use crate::app::App;
+use crate::cloud::{self, Source};
+use crate::cmd::messages::{add_cloud_fields, list_messages};
 use crate::out;
 use crate::out::markdown::{format_messages, format_topics};
-use crate::store::{self, Store};
+use crate::store::{self, Chat, Store, Topic};
 use crate::Cli;
 use anyhow::Result;
 use clap::Subcommand;
@@ -16,6 +18,9 @@ pub enum TopicsCommand {
         /// Sync topics from Telegram before listing
         #[arg(long)]
         sync: bool,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
     /// Show messages from a specific topic
     Messages {
@@ -34,6 +39,9 @@ pub enum TopicsCommand {
         /// Only messages before this time (RFC3339 or YYYY-MM-DD)
         #[arg(long)]
         before: Option<String>,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
 }
 
@@ -41,23 +49,25 @@ pub async fn run(cli: &Cli, cmd: &TopicsCommand) -> Result<()> {
     let store = Store::open(&cli.store_dir()).await?;
 
     match cmd {
-        TopicsCommand::List { chat, sync } => {
-            // Check if chat is a forum
-            let chat_info = store.get_chat(*chat).await?;
-            if let Some(ref c) = chat_info {
-                if !c.is_forum {
-                    anyhow::bail!("Chat {} ({}) is not a forum group", c.name, chat);
+        TopicsCommand::List { chat, sync, source } => {
+            let (chat_info, topics) = match Source::pick(*source, false, "")? {
+                Source::Cloud => {
+                    let (chat, topics) = cloud_topics(cli, &store, *chat).await?;
+                    (Some(chat), topics)
                 }
-            }
-
-            // Sync topics from Telegram if requested
-            if *sync {
-                let app = App::new(cli).await?;
-                let synced = app.sync_topics(*chat).await?;
-                eprintln!("Synced {} topics from Telegram", synced);
-            }
-
-            let topics = store.list_topics(*chat).await?;
+                Source::Local => {
+                    let chat_info = store.get_chat(*chat).await?;
+                    if let Some(c) = &chat_info {
+                        cloud::require_forum(c)?;
+                    }
+                    if *sync {
+                        let app = App::new(cli).await?;
+                        let synced = app.sync_topics(*chat).await?;
+                        eprintln!("Synced {} topics from Telegram", synced);
+                    }
+                    (chat_info, store.list_topics(*chat).await?)
+                }
+            };
 
             if cli.output.is_json() {
                 out::write_json(&serde_json::json!({
@@ -98,36 +108,48 @@ pub async fn run(cli: &Cli, cmd: &TopicsCommand) -> Result<()> {
             limit,
             after,
             before,
+            source,
         } => {
             let after_ts = after.as_deref().map(parse_time).transpose()?;
             let before_ts = before.as_deref().map(parse_time).transpose()?;
 
             // Get topic info for display
-            let topic_info = store.get_topic(*chat, *topic).await?;
+            let topic_info = match Source::pick(*source, false, "")? {
+                Source::Local => store.get_topic(*chat, *topic).await?,
+                Source::Cloud => {
+                    let (_, topics) = cloud_topics(cli, &store, *chat).await?;
+                    let found = topics.into_iter().find(|t| t.topic_id == *topic);
+                    if found.is_none() {
+                        anyhow::bail!("Topic {topic} not found in chat {chat} on Telegram");
+                    }
+                    found
+                }
+            };
             let topic_name = topic_info
                 .as_ref()
                 .map(|t| t.name.as_str())
                 .unwrap_or("Unknown");
 
-            let msgs = store
-                .list_messages(store::ListMessagesParams {
-                    chat_id: Some(*chat),
-                    topic_id: Some(*topic),
-                    limit: *limit,
-                    after: after_ts,
-                    before: before_ts,
-                    ignore_chats: Vec::new(),
-                    ignore_channels: false,
-                })
-                .await?;
+            let params = store::ListMessagesParams {
+                chat_id: Some(*chat),
+                topic_id: Some(*topic),
+                limit: *limit,
+                after: after_ts,
+                before: before_ts,
+                ignore_chats: Vec::new(),
+                ignore_channels: false,
+            };
+            let (msgs, notes) = list_messages(cli, &store, params, *source).await?;
 
             if cli.output.is_json() {
-                out::write_json(&serde_json::json!({
+                let mut body = serde_json::json!({
                     "chat_id": chat,
                     "topic_id": topic,
                     "topic_name": topic_name,
                     "messages": msgs,
-                }))?;
+                });
+                add_cloud_fields(&mut body, notes.as_deref());
+                out::write_json(&body)?;
             } else if cli.output.is_markdown() {
                 out::write_markdown(&format_messages(
                     &msgs,
@@ -159,6 +181,21 @@ pub async fn run(cli: &Cli, cmd: &TopicsCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A forum's topics from Telegram, cached locally.
+async fn cloud_topics(cli: &Cli, store: &Store, chat: i64) -> Result<(Chat, Vec<Topic>)> {
+    let app = cloud::connect(cli).await?;
+    let result = cloud::list_topics(&app, chat).await;
+    if let Ok((chat, topics)) = &result {
+        let entry = cloud::CacheEntry {
+            chats: std::slice::from_ref(chat),
+            topics,
+            ..Default::default()
+        };
+        cloud::cache(&app, store, entry).await;
+    }
+    cloud::close(app, result).await
 }
 
 fn parse_time(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {

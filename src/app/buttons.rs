@@ -216,7 +216,7 @@ fn callback_data(markup: &tl::enums::ReplyMarkup, idx: usize) -> Result<Vec<u8>>
     }
 }
 
-fn msg_id_i32(msg_id: i64) -> Result<i32> {
+pub(crate) fn msg_id_i32(msg_id: i64) -> Result<i32> {
     i32::try_from(msg_id).with_context(|| format!("Message ID {} is out of range", msg_id))
 }
 

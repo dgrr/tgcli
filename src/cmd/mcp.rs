@@ -8,6 +8,7 @@
 //! session database.
 
 use crate::human_peer::{parse_human_peer_arg, PeerCheck, VERIFY_PEERS_ENV};
+use crate::peer_args::LIVE_NAMES_ENV;
 use crate::Cli;
 use anyhow::{Context, Result};
 use clap::{ArgAction, Command};
@@ -31,35 +32,42 @@ pub struct McpArgs {
 /// Protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Read and send Telegram only through these tools. Do not run the \
+const READ_INSTRUCTIONS: &str = "Read and send Telegram only through these tools. Do not run the \
 tgcli binary or read its SQLite store or data folder directly; the store can be stale and \
-bypasses the server's checks. For bulk reads across chats, use messages_search with its \
-from/chat/date filters, or messages_list with a higher limit, after sync or messages_fetch. \
-Reads (chats_list, messages_list, messages_search) use the local database: run sync first, \
-or a reader sees stale data. chat, to, user, from and ignore take a numeric ID, an @username \
-or an exact chat name (from also takes \"me\"). Ask the user before anything others can see \
-or that cannot be undone (sending, editing, deleting, reacting, joining, leaving, banning, \
-pressing bot buttons) and show them the exact text and recipient first. If a tool says the \
-session is not authenticated, log in with auth_start and auth_code, asking the user for \
-each value.";
+bypasses the server's checks. Reads query Telegram live by default and need no sync: just call \
+chats_list, messages_list, messages_search, messages_show, messages_context, topics_list, \
+topics_messages, contacts_list or export. Results are also cached in this account's local \
+database. Pass source: \"local\" to read only that database, for offline use or full-text \
+search syntax; it holds what was synced or read before, so it can be stale or have gaps. A \
+failed live read is an error, never a silent local result: tell the user before you retry with \
+source: \"local\". When a result says it is incomplete, narrow it with chat, after or before, or \
+tell the user what is missing. sync and messages_fetch are optional; use them only to index \
+history for local reads. For bulk reads across chats, use messages_search with its \
+from/chat/date filters, or messages_list with a higher limit; adding a text query or a chat \
+makes them much faster. ";
 
-const HUMAN_INSTRUCTIONS: &str = "Read and send Telegram only through these tools. Do not run \
-the tgcli binary or read its SQLite store or data folder directly; the store can be stale and \
-bypasses the server's checks. For bulk reads across chats, use messages_search with its \
-from/chat/date filters, or messages_list with a higher limit, after sync or messages_fetch. \
-Reads (chats_list, messages_list, messages_search) use the local database: run sync first, \
-or a reader sees stale data. Read tools (chats_list, chats_show, chats_search, contacts_list, \
-users_show) return each peer's numeric id and exact name (pass output: \"json\" for structured \
-JSON). On read tools, chat, user, from and ignore take a numeric ID, an @username or an exact \
-chat name (from also takes \"me\"). On acting/write tools (send, messages_edit, \
-messages_delete, messages_forward, messages_pin, chats_ban, etc.), peer targets (chat, to, \
-user, chat_id, include) must be formatted as \"<name> (<id>)\" (for example \
+const TARGET_INSTRUCTIONS: &str = "chat, to, user, from and ignore take a numeric ID, an \
+@username or an exact chat name (from also takes \"me\"). Live reads look names up on Telegram; \
+tools that change something look them up in the local database, so use the numeric ID or read \
+the chat first. ";
+
+const HUMAN_TARGET_INSTRUCTIONS: &str = "Read tools (chats_list, chats_show, chats_search, \
+contacts_list, users_show) return each peer's numeric id and exact name (pass output: \"json\" \
+for structured JSON). On read tools, chat, user, from and ignore take a numeric ID, an \
+@username or an exact chat name (from also takes \"me\"). On acting/write tools (send, \
+messages_edit, messages_delete, messages_forward, messages_pin, chats_ban, etc.), peer targets \
+(chat, to, user, chat_id, include) must be formatted as \"<name> (<id>)\" (for example \
 \"Alice Example (100200300)\" or \"Core Team (400500600)\") so approval cards show who is \
-affected; the server resolves <id> on Telegram and rejects mismatches. Ask the user before \
-anything others can see or that cannot be undone (sending, editing, deleting, reacting, \
-joining, leaving, banning, pressing bot buttons) and show them the exact text and recipient \
-first. If a tool says the session is not authenticated, log in with auth_start and auth_code, \
-asking the user for each value.";
+affected; the server resolves <id> on Telegram and rejects mismatches. ";
+
+const SAFETY_INSTRUCTIONS: &str = "Ask the user before anything others can see or that cannot be \
+undone (sending, editing, deleting, reacting, joining, leaving, banning, pressing bot buttons) \
+and show them the exact text and recipient first. If a tool says the session is not \
+authenticated, log in with auth_start and auth_code, asking the user for each value.";
+
+/// Replaces the CLI help of `--source`, whose default is the other way round.
+const SOURCE_HELP: &str = "cloud (default): query Telegram live, no sync needed. local: read only \
+the local database, which works offline but can be stale or have gaps";
 
 /// Commands that are not tools: long-running, interactive, local setup, or
 /// wiping data. `auth` is listed by leaf so `auth status|start|code` stay.
@@ -96,6 +104,9 @@ const DESTRUCTIVE_PATHS: &[&[&str]] = &[&["drafts", "clear"], &["folders", "remo
 /// Global options the server sets itself.
 const GLOBAL_IDS: &[&str] = &["store", "output", "json", "help", "version"];
 
+/// Options that write a file, kept out of a tool that is marked read-only.
+const EXPORT_FILE_IDS: &[&str] = &["file", "format"];
+
 const OUTPUT_FORMATS: &[&str] = &["markdown", "json", "text"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +129,17 @@ struct Param {
     choices: Vec<String>,
     /// True in `--human` mode when values must be `"<name> (<id>)"` and verified on Telegram.
     human_peer: bool,
+}
+
+/// The option that picks between Telegram and the local database.
+const SOURCE: &str = "source";
+const CLOUD: &str = "cloud";
+const LOCAL: &str = "local";
+
+impl Param {
+    fn is_source(&self) -> bool {
+        self.name == SOURCE
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +168,9 @@ impl Tool {
             }
             if !p.choices.is_empty() {
                 prop["enum"] = json!(p.choices);
+            }
+            if p.is_source() {
+                prop["default"] = json!(CLOUD);
             }
             if p.required {
                 required.push(p.name.clone());
@@ -197,6 +222,9 @@ impl Tool {
                 if p.required {
                     return Err(format!("missing required argument `{}`", p.name));
                 }
+                if p.is_source() {
+                    argv.push(format!("--{SOURCE}={CLOUD}"));
+                }
                 continue;
             };
             let values = match (p.kind, value) {
@@ -234,6 +262,17 @@ impl Tool {
             argv.extend(positionals);
         }
         Ok((argv, checks))
+    }
+
+    /// Where this call reads from: `None` for tools without a choice.
+    fn source<'a>(&self, args: &'a Map<String, Value>) -> Option<&'a str> {
+        self.params.iter().find(|p| p.is_source())?;
+        Some(args.get(SOURCE).and_then(Value::as_str).unwrap_or(CLOUD))
+    }
+
+    /// Whether peer names in this call are looked up on Telegram.
+    fn uses_live_names(&self, args: &Map<String, Value>) -> bool {
+        !is_acting_tool(&self.path, self.read_only) && self.source(args) != Some(LOCAL)
     }
 
     #[cfg(test)]
@@ -373,6 +412,7 @@ fn tool(cmd: &Command, path: &[String], human: bool) -> Tool {
     let params: Vec<Param> = cmd
         .get_arguments()
         .filter(|a| !a.is_hide_set() && !GLOBAL_IDS.contains(&a.get_id().as_str()))
+        .filter(|a| path != ["export"] || !EXPORT_FILE_IDS.contains(&a.get_id().as_str()))
         .map(|a| param(a, path, enforce_human_peers))
         .collect();
     let base_description = cmd
@@ -430,7 +470,9 @@ fn param(arg: &clap::Arg, path: &[String], enforce_human_peers: bool) -> Param {
         .map(|v| v.get_name().to_string())
         .collect();
     let base_help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
-    let help = if human_peer {
+    let help = if name == SOURCE {
+        SOURCE_HELP.to_string()
+    } else if human_peer {
         human_param_help(&name, kind, &base_help)
     } else {
         base_help
@@ -532,11 +574,16 @@ impl Runner {
             }
         };
 
+        let live_names = tool.uses_live_names(args);
+
         let _guard = self.lock.lock().await;
         let result = match self.mode {
             ExecMode::Cli => {
                 let mut cmd = tokio::process::Command::new(&self.exe);
-                cmd.env_remove(VERIFY_PEERS_ENV);
+                cmd.env_remove(VERIFY_PEERS_ENV).env_remove(LIVE_NAMES_ENV);
+                if live_names {
+                    cmd.env(LIVE_NAMES_ENV, "1");
+                }
                 if let Some(ref payload) = checks_payload {
                     cmd.env(VERIFY_PEERS_ENV, payload);
                 }
@@ -561,7 +608,12 @@ impl Runner {
                     Err(e) => return Ok(tool_error(&format!("could not encode tool args: {e}"))),
                 };
                 let mut cmd = tokio::process::Command::new(&self.exe);
-                cmd.env(WORKER_ENV, "1").env_remove(VERIFY_PEERS_ENV);
+                cmd.env(WORKER_ENV, "1")
+                    .env_remove(VERIFY_PEERS_ENV)
+                    .env_remove(LIVE_NAMES_ENV);
+                if live_names {
+                    cmd.env(LIVE_NAMES_ENV, "1");
+                }
                 if let Some(ref checks_json) = checks_payload {
                     cmd.env(VERIFY_PEERS_ENV, checks_json);
                 }
@@ -601,6 +653,17 @@ impl Runner {
             }
             if content.is_empty() {
                 content.push(json!({ "type": "text", "text": "Done." }));
+            }
+            let source_note = match tool.source(args) {
+                Some(LOCAL) => Some(
+                    "Source: local database. It can be stale or have gaps; \
+                     omit `source` to read Telegram.",
+                ),
+                Some(_) => Some("Source: Telegram, live."),
+                None => None,
+            };
+            if let Some(note) = source_note {
+                content.push(json!({ "type": "text", "text": note }));
             }
             return Ok(json!({ "content": content, "isError": false }));
         }
@@ -651,11 +714,12 @@ fn initialize(params: &Value, human: bool) -> Value {
     let version = asked
         .filter(|v| PROTOCOL_VERSIONS.contains(v))
         .unwrap_or(PROTOCOL_VERSIONS[0]);
-    let instructions = if human {
-        HUMAN_INSTRUCTIONS
+    let targets = if human {
+        HUMAN_TARGET_INSTRUCTIONS
     } else {
-        INSTRUCTIONS
+        TARGET_INSTRUCTIONS
     };
+    let instructions = format!("{READ_INSTRUCTIONS}{targets}{SAFETY_INSTRUCTIONS}");
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": {} },
@@ -850,6 +914,7 @@ mod tests {
                 "--today",
                 "--ignore=1",
                 "--ignore=2",
+                "--source=cloud",
                 "--",
                 "-urgent",
             ]
@@ -874,6 +939,9 @@ mod tests {
         assert!(tools["messages_delete"].destructive);
         assert!(!tools["send"].destructive);
         assert!(tools["export"].read_only);
+        for writes_file in ["file", "format"] {
+            assert!(!tools["export"].params.iter().any(|p| p.name == writes_file));
+        }
         assert!(tools["drafts_clear"].destructive);
         assert!(tools["folders_remove"].destructive);
     }
@@ -925,7 +993,63 @@ mod tests {
             "messages_search query should be optional"
         );
         let argv = search.argv(&args(json!({ "from": "me" }))).unwrap();
-        assert_eq!(argv, ["messages", "search", "--from=me"]);
+        assert_eq!(argv, ["messages", "search", "--from=me", "--source=cloud"]);
+    }
+
+    #[test]
+    fn local_reads_default_to_cloud_and_write_tools_do_not_change() {
+        let tools = all();
+        let mut with_source: Vec<&str> = tools
+            .values()
+            .filter(|t| t.params.iter().any(Param::is_source))
+            .map(|t| t.name.as_str())
+            .collect();
+        with_source.sort_unstable();
+        assert_eq!(
+            with_source,
+            [
+                "chats_list",
+                "chats_show",
+                "contacts_list",
+                "contacts_search",
+                "contacts_show",
+                "export",
+                "messages_context",
+                "messages_list",
+                "messages_search",
+                "messages_show",
+                "topics_list",
+                "topics_messages",
+            ]
+        );
+
+        let list = &tools["messages_list"];
+        let source = &list.schema()["properties"]["source"];
+        assert_eq!(source["default"], "cloud");
+        assert!(source["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("cloud (default)"));
+        for (given, flag, live) in [
+            (json!({}), "--source=cloud", true),
+            (json!({ "source": null }), "--source=cloud", true),
+            (json!({ "source": "cloud" }), "--source=cloud", true),
+            (json!({ "source": "local" }), "--source=local", false),
+        ] {
+            let given = args(given);
+            assert_eq!(list.argv(&given).unwrap(), ["messages", "list", flag]);
+            assert_eq!(list.uses_live_names(&given), live);
+        }
+
+        // Always-live reads look names up on Telegram too; writes never do.
+        assert!(tools["messages_latest"].uses_live_names(&Map::new()));
+        for t in tools
+            .values()
+            .filter(|t| is_acting_tool(&t.path, t.read_only))
+        {
+            assert!(!t.uses_live_names(&Map::new()), "{}", t.name);
+            assert!(t.source(&Map::new()).is_none(), "{}", t.name);
+        }
     }
 
     fn all_human() -> HashMap<String, Tool> {

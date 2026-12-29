@@ -34,8 +34,8 @@ cargo install --path . --bin tgcli-mcp
 - **Auth**: Phone → code → 2FA authentication
 - **Sync**: Incremental sync with checkpoints, stored locally in turso
 - **Chats**: List, search, create, join/leave, archive, pin, mute
-- **Messages**: List, search (local + global API), send, edit, delete, forward, download
-- **Contacts**: List and search from local DB
+- **Messages**: List, search (local database or live from Telegram), send, edit, delete, forward, download
+- **Contacts**: List and search
 - **Admin**: Ban, kick, promote, demote group members (`tgcli chats ban|kick|promote|demote`)
 - **Read**: Mark messages as read
 - **Stickers**: List, search, send stickers (`tgcli send --sticker`)
@@ -60,8 +60,9 @@ tgcli chats list
 # Search messages locally
 tgcli messages search "hello"
 
-# Search messages globally (Telegram API)
-tgcli messages search --global "hello"
+# Search or list on Telegram, no sync needed
+tgcli messages search "hello" --source cloud
+tgcli messages list --chat @alice --source cloud
 
 # Send a message
 tgcli send --to @alice --message "Hello!"
@@ -71,6 +72,23 @@ tgcli messages download --chat @alice --id <msg_id>
 ```
 
 tgcli logs in through a shared, built-in Telegram app. For anything long running, create your own at https://my.telegram.org and set `TGCLI_API_ID` and `TGCLI_API_HASH` (both, before `tgcli auth`).
+
+## Local and Cloud Reads
+
+`chats list|show`, `contacts list|search|show`, `messages list|search|show|context`, `topics list|messages` and `export` take `--source`:
+
+| | `--source local` | `--source cloud` |
+|---|---|---|
+| Reads | the local database | Telegram, live |
+| Needs | an earlier `sync` or cloud read | a login and a connection |
+| Default for | the CLI | the MCP server |
+
+- A cloud read never falls back to local data: if Telegram cannot be reached, it is an error.
+- All filters apply in both modes. `--global` (search) and `--fetch` (export) are the same as `--source cloud`.
+- Cloud results are cached in the store directory's database, for later local reads. Each database belongs to one Telegram account; results of another account are not cached in it.
+- A cloud read makes about 100 requests at most, plus those its `--limit` needs (`export` has no such cap). If it stops there, or Telegram refuses a chat, it prints a note, and JSON output has `"complete": false` and `notes` for lists and searches. Give a chat, a text query or dates to narrow it.
+- Text search in the cloud uses Telegram's own matching, not FTS5 syntax.
+- `--type` takes `photo`, `video`, `audio`, `document`, `sticker`, `contact`, `poll`, `geo`, `geolive`, `venue`, `dice`, `webpage`, or `media` for any of them. Plain `sync` only records `media`.
 
 ## Bots and Inline Buttons
 
@@ -142,11 +160,13 @@ Or with the full binary:
 
 For Claude Code: `claude mcp add tgcli -- tgcli-mcp` (or `tgcli mcp`). Pass `--store <DIR>` to use another account. Pass `--human` (`tgcli-mcp --human` or `tgcli mcp --human`) to require `"<name> (<id>)"` targets (such as `"Alice Example (100200300)"`) on acting/write tools and verify the name against Telegram before running. Results are markdown unless a call sets `output` to `json` or `text`. `daemon`, `clear`, `wipe`, `messages export`, `auth password` and `auth logout` are left out.
 
-For bulk reads across chats, use `messages_search` with filters (`from: "me"`, `chat`, `after`/`before`/`today`/`yesterday`, with or without a text query) or `messages_list` with a higher `limit`, after `sync` or `messages_fetch`.
+Reads query Telegram live by default, so no `sync` is needed. Pass `source: "local"` to read only the local database, for offline use; those results are labelled as local. See [Local and Cloud Reads](#local-and-cloud-reads). `sync` and `messages_fetch` are optional and index history for local reads. Read tools also look names up on Telegram. Tools that change something look them up in the local database, as before.
+
+For bulk reads across chats, use `messages_search` with filters (`from: "me"`, `chat`, `after`/`before`/`today`/`yesterday`, with or without a text query) or `messages_list` with a higher `limit`.
 
 What makes it easier to drive from scripts and agents:
 
-- `--chat`, `--to`, `--user`, `--from` and `--ignore` take an ID, an `@username` or an exact chat name from the local database.
+- `--chat`, `--to`, `--user`, `--from` and `--ignore` take an ID, an `@username` or an exact chat name, from the local database or, for cloud reads, from Telegram.
 - Output is text by default; `--output markdown` reads best for agents, `--json` (short for `--output json`) is there for exact fields. `TGCLI_OUTPUT` and `TGCLI_STORE` set the defaults. Without a terminal there are no progress lines or prompts.
 - With JSON output, errors are one JSON line on stderr. Exit codes: 1 error, 2 bad arguments, 3 not logged in.
 - `send --message -` reads the message from stdin.
@@ -209,6 +229,7 @@ src/
     users.rs       Show/block/unblock users
     typing.rs      Send typing indicator
     completions.rs Shell completions
+  cloud/           Live reads from Telegram, filters and caching
   store/           turso (libSQL) storage
   tg/              grammers client wrapper
   app/             App struct + business logic

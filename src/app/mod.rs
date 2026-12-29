@@ -2,7 +2,7 @@ pub mod buttons;
 pub mod send;
 pub mod sync;
 
-use crate::store::Store;
+use crate::store::{Store, Topic};
 use crate::tg::TgClient;
 use crate::Cli;
 use anyhow::{Context, Result};
@@ -42,11 +42,19 @@ impl App {
         Store::open(&self.store_dir).await
     }
     pub async fn new(cli: &Cli) -> Result<Self> {
-        let store_dir = cli.store_dir();
-        create_private_dir(&store_dir)?;
+        let mut app = Self::open(&cli.store_dir()).await?;
+        app.json = cli.output.is_json();
+        Ok(app)
+    }
 
+    /// Connect with the session in `store_dir`.
+    pub(crate) async fn open(store_dir: &str) -> Result<Self> {
         let session_path = format!("{}/session.db", store_dir);
-        // SqliteSession::open creates the file if it doesn't exist
+        // Without a session file nobody is logged in: no need to connect.
+        if !std::path::Path::new(&session_path).exists() {
+            return Err(NotAuthenticated.into());
+        }
+        create_private_dir(store_dir)?;
 
         let (tg, updates_rx) = TgClient::connect_with_updates(&session_path)
             .await
@@ -63,8 +71,8 @@ impl App {
 
         Ok(App {
             tg,
-            store_dir,
-            json: cli.output.is_json(),
+            store_dir: store_dir.to_string(),
+            json: false,
             updates_rx: Some(updates_rx),
         })
     }
@@ -90,60 +98,70 @@ impl App {
     /// Sync forum topics from Telegram for a given chat.
     /// Returns the number of topics synced.
     pub async fn sync_topics(&self, chat_id: i64) -> Result<usize> {
-        // Resolve peer via dialogs
         let peer_ref = self.resolve_peer_ref_for_topics(chat_id).await?;
+        let topics = self.fetch_topics(peer_ref, chat_id).await?;
+        let store = self.get_store().await?;
+        store.save_topics(&topics).await?;
+        Ok(topics.len())
+    }
 
-        // Convert to InputPeer for the API call
-        let input_peer: tl::enums::InputPeer = peer_ref.into();
+    /// Every forum topic of a chat, read from Telegram.
+    pub(crate) async fn fetch_topics(&self, peer: PeerRef, chat_id: i64) -> Result<Vec<Topic>> {
+        const PAGE: i32 = 100;
+        let mut topics: Vec<Topic> = Vec::new();
+        let (mut offset_date, mut offset_id, mut offset_topic) = (0, 0, 0);
+        loop {
+            let request = tl::functions::messages::GetForumTopics {
+                peer: peer.into(),
+                q: None,
+                offset_date,
+                offset_id,
+                offset_topic,
+                limit: PAGE,
+            };
+            let tl::enums::messages::ForumTopics::Topics(page) =
+                self.tg.client.invoke(&request).await.with_context(|| {
+                    format!("Failed to fetch forum topics for chat {}", chat_id)
+                })?;
 
-        // Fetch topics using raw TL function
-        let request = tl::functions::messages::GetForumTopics {
-            peer: input_peer,
-            q: None,
-            offset_date: 0,
-            offset_id: 0,
-            offset_topic: 0,
-            limit: 100,
-        };
-
-        let result = self
-            .tg
-            .client
-            .invoke(&request)
-            .await
-            .with_context(|| format!("Failed to fetch forum topics for chat {}", chat_id))?;
-
-        let topics = match result {
-            tl::enums::messages::ForumTopics::Topics(t) => t.topics,
-        };
-
-        let mut count = 0;
-        for topic_enum in topics {
-            match topic_enum {
-                tl::enums::ForumTopic::Topic(topic) => {
-                    // Convert icon_emoji_id to string representation if present
-                    let icon_emoji = topic.icon_emoji_id.map(|id| id.to_string());
-
-                    self.get_store()
-                        .await?
-                        .upsert_topic(
-                            chat_id,
-                            topic.id,
-                            &topic.title,
-                            topic.icon_color,
-                            icon_emoji.as_deref(),
-                            topic.unread_count,
-                        )
-                        .await?;
-                    count += 1;
+            let known = topics.len();
+            let mut last = None;
+            for topic in page.topics {
+                let tl::enums::ForumTopic::Topic(topic) = topic else {
+                    continue; // deleted
+                };
+                last = Some((topic.id, topic.top_message));
+                if topics.iter().any(|t| t.topic_id == topic.id) {
+                    continue;
                 }
-                tl::enums::ForumTopic::Deleted(_) => {
-                    // Skip deleted topics
-                }
+                topics.push(Topic {
+                    chat_id,
+                    topic_id: topic.id,
+                    name: topic.title,
+                    icon_color: topic.icon_color,
+                    icon_emoji: topic.icon_emoji_id.map(|id| id.to_string()),
+                    unread_count: topic.unread_count,
+                });
             }
+            let Some((topic_id, top_message)) = last else {
+                break;
+            };
+            if topics.len() == known || topics.len() as i64 >= i64::from(page.count) {
+                break;
+            }
+            offset_topic = topic_id;
+            offset_id = top_message;
+            offset_date = page
+                .messages
+                .iter()
+                .find_map(|m| match m {
+                    tl::enums::Message::Message(m) if m.id == top_message => Some(m.date),
+                    tl::enums::Message::Service(m) if m.id == top_message => Some(m.date),
+                    _ => None,
+                })
+                .unwrap_or(0);
         }
-
-        Ok(count)
+        Ok(topics)
     }
 
     /// Resolve a chat ID to a PeerRef for topics API.

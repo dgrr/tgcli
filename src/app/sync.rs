@@ -53,7 +53,7 @@ pub struct SyncOptions {
 }
 
 /// Get media type string and file extension from grammers Media enum
-fn media_info(media: &Media) -> (String, String) {
+pub(crate) fn media_info(media: &Media) -> (String, String) {
     match media {
         Media::Photo(_) => ("photo".to_string(), "jpg".to_string()),
         Media::Document(doc) => {
@@ -2273,7 +2273,7 @@ fn extract_unread_count(raw: &tl::enums::Dialog) -> i32 {
 }
 
 /// Returns (kind, name, username, is_forum, access_hash)
-fn peer_info(peer: &Peer) -> (String, String, Option<String>, bool, Option<i64>) {
+pub(crate) fn peer_info(peer: &Peer) -> (String, String, Option<String>, bool, Option<i64>) {
     match peer {
         Peer::User(user) => {
             let name = user.full_name();
@@ -2322,24 +2322,20 @@ fn peer_info(peer: &Peer) -> (String, String, Option<String>, bool, Option<i64>)
 ///   `reply_to_top_id` unconditionally as it's specifically for forum threads
 fn extract_topic_id(msg: &TgMessage) -> Option<i32> {
     match &msg.raw {
-        tl::enums::Message::Message(m) => {
-            if let Some(tl::enums::MessageReplyHeader::Header(header)) = &m.reply_to {
-                // reply_to_top_id is specifically the forum topic/thread ID - always use it if present
-                if let Some(top_id) = header.reply_to_top_id {
-                    return Some(top_id);
-                }
-
-                // For direct posts to a topic (not replying to a specific message),
-                // reply_to_msg_id is the topic ID when forum_topic flag is set
-                if header.forum_topic {
-                    return header.reply_to_msg_id;
-                }
-
-                None
-            } else {
-                None
-            }
-        }
+        tl::enums::Message::Message(m) => topic_from_reply(m.reply_to.as_ref()),
         _ => None,
     }
+}
+
+pub(crate) fn topic_from_reply(reply: Option<&tl::enums::MessageReplyHeader>) -> Option<i32> {
+    let Some(tl::enums::MessageReplyHeader::Header(header)) = reply else {
+        return None;
+    };
+    // `reply_to_top_id` is the thread ID whenever it is present. For direct
+    // posts to a topic, `reply_to_msg_id` is the topic ID when `forum_topic` is set.
+    header.reply_to_top_id.or(if header.forum_topic {
+        header.reply_to_msg_id
+    } else {
+        None
+    })
 }

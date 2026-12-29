@@ -81,7 +81,7 @@ fn stdio_initialize_tools_list_and_messages_search_from_me() {
             "method": "tools/call",
             "params": {
                 "name": "messages_search",
-                "arguments": { "from": "me", "output": "json" }
+                "arguments": { "from": "me", "output": "json", "source": "local" }
             }
         }),
     ];
@@ -253,7 +253,7 @@ async fn human_mode_verifies_names_keeps_id_authoritative_and_returns_structured
                 "method": "tools/call",
                 "params": {
                     "name": "chats_list",
-                    "arguments": { "output": "json" }
+                    "arguments": { "output": "json", "source": "local" }
                 }
             }),
             json!({
@@ -262,7 +262,7 @@ async fn human_mode_verifies_names_keeps_id_authoritative_and_returns_structured
                 "method": "tools/call",
                 "params": {
                     "name": "contacts_show",
-                    "arguments": { "user": "100200300", "output": "json" }
+                    "arguments": { "user": "100200300", "output": "json", "source": "local" }
                 }
             }),
             json!({
@@ -271,7 +271,7 @@ async fn human_mode_verifies_names_keeps_id_authoritative_and_returns_structured
                 "method": "tools/call",
                 "params": {
                     "name": "chats_show",
-                    "arguments": { "chat": "202", "output": "json" }
+                    "arguments": { "chat": "202", "output": "json", "source": "local" }
                 }
             }),
             // Missing ID on `send` is rejected immediately.
@@ -321,7 +321,7 @@ async fn human_mode_verifies_names_keeps_id_authoritative_and_returns_structured
                 "method": "tools/call",
                 "params": {
                     "name": "chats_list",
-                    "arguments": { "output": "json" }
+                    "arguments": { "output": "json", "source": "local" }
                 }
             }),
         ],
@@ -468,4 +468,102 @@ async fn full_cli_mcp_subcommand_supports_human_mode() {
 
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
+}
+
+/// No session file means no connection, so these calls stay off the network.
+#[tokio::test]
+async fn cloud_reads_fail_instead_of_returning_local_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().to_string_lossy().to_string();
+    seed_store(&store).await;
+
+    let call = |id: usize, name: &str, arguments: Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })
+    };
+    let cloud_calls = [
+        ("chats_list", json!({})),
+        ("chats_show", json!({ "chat": "202" })),
+        ("contacts_list", json!({})),
+        ("contacts_search", json!({ "query": "Alice" })),
+        ("contacts_show", json!({ "user": "100200300" })),
+        ("messages_list", json!({ "chat": "Alice Example" })),
+        ("messages_search", json!({ "query": "hi" })),
+        ("messages_show", json!({ "chat": "202", "id": 1 })),
+        ("messages_context", json!({ "chat": "202", "id": 1 })),
+        ("topics_list", json!({ "chat": "202" })),
+        ("topics_messages", json!({ "chat": "202", "topic": 1 })),
+        ("export", json!({ "chat": "202" })),
+    ];
+    let mut requests: Vec<Value> = cloud_calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, arguments))| call(i, name, arguments.clone()))
+        .collect();
+    let local = requests.len();
+    requests.push(call(local, "chats_list", json!({ "source": "local" })));
+    requests.push(call(
+        local + 1,
+        "messages_search",
+        json!({ "query": "hi", "global": true, "source": "local" }),
+    ));
+
+    let replies = run_mcp_session(&[], &store, &requests);
+    let text = |i: usize| {
+        replies[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    for (i, (name, _)) in cloud_calls.iter().enumerate() {
+        assert_eq!(replies[i]["result"]["isError"], true, "{name}");
+        assert!(text(i).contains("Not authenticated"), "{name}: {}", text(i));
+        assert!(!text(i).contains("Project Alpha"), "{name}: {}", text(i));
+    }
+    assert!(!dir.path().join("session.db").exists());
+
+    assert_eq!(replies[local]["result"]["isError"], false);
+    assert!(text(local).contains("Project Alpha"));
+    let label = &replies[local]["result"]["content"][1]["text"];
+    assert!(label.as_str().unwrap().contains("local database"));
+    assert!(text(local + 1).contains("cannot be used with --source local"));
+}
+
+#[tokio::test]
+async fn cli_reads_stay_local_by_default() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().to_string_lossy().to_string();
+    seed_store(&store).await;
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tgcli"))
+            .arg(format!("--store={store}"))
+            .args(args)
+            .output()
+            .expect("run tgcli")
+    };
+    let local = run(&["--json", "messages", "list", "--chat", "@alice_ex"]);
+    assert!(local.status.success());
+    let body: Value = serde_json::from_slice(&local.stdout).expect("json output");
+    assert_eq!(body, json!({ "messages": [] }));
+
+    let file = dir.path().join("export.json");
+    let export = run(&["export", "--chat", "202", "--file", file.to_str().unwrap()]);
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    assert!(file.exists());
+
+    let contradiction = run(&["chats", "list", "--folder", "1", "--active"]);
+    assert!(String::from_utf8_lossy(&contradiction.stderr).contains("cannot be combined"));
+
+    let cloud = run(&["messages", "list", "--source", "cloud"]);
+    assert_eq!(cloud.status.code(), Some(3));
+    assert!(cloud.stdout.is_empty());
 }

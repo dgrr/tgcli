@@ -1,4 +1,5 @@
 mod app;
+mod cloud;
 mod cmd;
 mod error;
 mod help;

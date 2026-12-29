@@ -120,6 +120,46 @@ pub struct SearchMessagesParams {
     pub ignore_channels: bool,
 }
 
+impl SearchMessagesParams {
+    /// Bounds are inclusive below and exclusive above. `messages list` excludes
+    /// its lower bound, and Telegram dates are whole seconds, so the next
+    /// second is the same bound.
+    pub fn from_list(p: ListMessagesParams) -> Self {
+        Self {
+            query: None,
+            chat_id: p.chat_id,
+            topic_id: p.topic_id,
+            from: None,
+            limit: p.limit,
+            media_type: None,
+            after: p
+                .after
+                .and_then(|t| DateTime::from_timestamp(t.timestamp() + 1, 0)),
+            before: p.before,
+            ignore_chats: p.ignore_chats,
+            ignore_channels: p.ignore_channels,
+        }
+    }
+}
+
+/// `--type` value that matches any media. Plain `sync` stores it because it
+/// does not record the exact type.
+pub const ANY_MEDIA: &str = "media";
+
+const UPSERT_MESSAGE_SQL: &str = "INSERT INTO messages (id, chat_id, sender_id, ts, edit_ts, from_me, text, media_type, media_path, reply_to_id, topic_id, from_cache)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+     ON CONFLICT(chat_id, id) DO UPDATE SET
+        sender_id = excluded.sender_id,
+        ts = excluded.ts,
+        edit_ts = COALESCE(excluded.edit_ts, edit_ts),
+        from_me = excluded.from_me,
+        text = CASE WHEN excluded.text != '' THEN excluded.text ELSE text END,
+        media_type = COALESCE(excluded.media_type, media_type),
+        media_path = COALESCE(excluded.media_path, media_path),
+        reply_to_id = COALESCE(excluded.reply_to_id, reply_to_id),
+        topic_id = COALESCE(excluded.topic_id, topic_id),
+        from_cache = CASE WHEN excluded.from_cache = 0 THEN 0 ELSE from_cache END";
+
 pub struct UpsertMessageParams {
     pub id: i64,
     pub chat_id: i64,
@@ -213,12 +253,21 @@ impl Store {
                 media_path TEXT,
                 reply_to_id INTEGER,
                 topic_id INTEGER,
+                from_cache INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (chat_id, id)
             )",
             (),
         )
         .await
         .context("Failed to create messages table")?;
+
+        // Telegram account whose live results this database caches.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS cache_account (user_id INTEGER NOT NULL)",
+            (),
+        )
+        .await
+        .context("Failed to create cache_account table")?;
 
         // Create topics table for forum groups
         conn.execute(
@@ -257,6 +306,16 @@ impl Store {
         // Add topic_id column if it doesn't exist (migration for existing DBs)
         let _ = conn
             .execute("ALTER TABLE messages ADD COLUMN topic_id INTEGER", ())
+            .await;
+
+        // Add from_cache column if it doesn't exist (migration for existing DBs).
+        // Rows from live reads are scattered, so `messages fetch` must not take
+        // one as the oldest message of a contiguous history.
+        let _ = conn
+            .execute(
+                "ALTER TABLE messages ADD COLUMN from_cache INTEGER NOT NULL DEFAULT 0",
+                (),
+            )
             .await;
 
         // Add last_sync_message_id column if it doesn't exist (migration for existing DBs)
@@ -621,6 +680,21 @@ impl Store {
         Ok(())
     }
 
+    pub async fn save_topics(&self, topics: &[Topic]) -> Result<()> {
+        for t in topics {
+            self.upsert_topic(
+                t.chat_id,
+                t.topic_id,
+                &t.name,
+                t.icon_color,
+                t.icon_emoji.as_deref(),
+                t.unread_count,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn list_topics(&self, chat_id: i64) -> Result<Vec<Topic>> {
         let conn = self.get_conn().await?;
         let mut rows = conn
@@ -788,18 +862,7 @@ impl Store {
 
         let conn = self.get_conn().await?;
         conn.execute(
-            "INSERT INTO messages (id, chat_id, sender_id, ts, edit_ts, from_me, text, media_type, media_path, reply_to_id, topic_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(chat_id, id) DO UPDATE SET
-                sender_id = excluded.sender_id,
-                ts = excluded.ts,
-                edit_ts = COALESCE(excluded.edit_ts, edit_ts),
-                from_me = excluded.from_me,
-                text = CASE WHEN excluded.text != '' THEN excluded.text ELSE text END,
-                media_type = COALESCE(excluded.media_type, media_type),
-                media_path = COALESCE(excluded.media_path, media_path),
-                reply_to_id = COALESCE(excluded.reply_to_id, reply_to_id),
-                topic_id = COALESCE(excluded.topic_id, topic_id)",
+            UPSERT_MESSAGE_SQL,
             (
                 p.id,
                 p.chat_id,
@@ -812,10 +875,69 @@ impl Store {
                 p.media_path.as_deref(),
                 p.reply_to_id,
                 p.topic_id,
+                0_i64,
             ),
         )
         .await?;
         Ok(())
+    }
+
+    /// Store messages from a live read in one transaction.
+    pub async fn cache_messages(&self, messages: &[Message]) -> Result<()> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.get_conn().await?;
+        let transaction = conn.transaction().await?;
+        for m in messages {
+            transaction
+                .execute(
+                    UPSERT_MESSAGE_SQL,
+                    (
+                        m.id,
+                        m.chat_id,
+                        m.sender_id,
+                        m.ts.to_rfc3339(),
+                        m.edit_ts.map(|t| t.to_rfc3339()),
+                        m.from_me as i64,
+                        m.text.as_str(),
+                        m.media_type.as_deref(),
+                        m.media_path.as_deref(),
+                        m.reply_to_id,
+                        m.topic_id,
+                        1_i64,
+                    ),
+                )
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Tie the database to a Telegram account. False when it already holds
+    /// another account's data. An untagged or empty database is claimed.
+    pub async fn claim_account(&self, user_id: i64) -> Result<bool> {
+        let conn = self.get_conn().await?;
+        let owner: Option<i64> = {
+            let mut rows = conn.query("SELECT user_id FROM cache_account", ()).await?;
+            match rows.next().await? {
+                Some(row) => Some(row.get(0)?),
+                None => None,
+            }
+        };
+        if owner == Some(user_id) {
+            return Ok(true);
+        }
+        let rows = self.count_messages().await?
+            + self.count_chats().await?
+            + self.count_contacts().await?;
+        if owner.is_some() && rows > 0 {
+            return Ok(false);
+        }
+        conn.execute("DELETE FROM cache_account", ()).await?;
+        conn.execute("INSERT INTO cache_account (user_id) VALUES (?1)", [user_id])
+            .await?;
+        Ok(true)
     }
 
     pub async fn list_messages(&self, p: ListMessagesParams) -> Result<Vec<Message>> {
@@ -954,7 +1076,9 @@ impl Store {
             }
             None => {}
         }
-        if let Some(ref media_type) = p.media_type {
+        if p.media_type.as_deref() == Some(ANY_MEDIA) {
+            conditions.push("m.media_type IS NOT NULL".to_string());
+        } else if let Some(ref media_type) = p.media_type {
             conditions.push(format!("m.media_type = ?{}", *param_idx));
             params.push(Value::Text(media_type.clone()));
             *param_idx += 1;
@@ -1256,7 +1380,8 @@ impl Store {
         Ok(affected)
     }
 
-    /// Get the oldest message ID for a chat (lowest message ID).
+    /// Get the oldest synced message ID for a chat (lowest message ID).
+    /// Rows cached from live reads do not count: history around them is missing.
     pub async fn get_oldest_message_id(
         &self,
         chat_id: i64,
@@ -1265,13 +1390,16 @@ impl Store {
         let conn = self.get_conn().await?;
         let mut rows = if let Some(tid) = topic_id {
             conn.query(
-                "SELECT MIN(id) FROM messages WHERE chat_id = ?1 AND topic_id = ?2",
+                "SELECT MIN(id) FROM messages WHERE chat_id = ?1 AND topic_id = ?2 AND from_cache = 0",
                 (chat_id, tid),
             )
             .await?
         } else {
-            conn.query("SELECT MIN(id) FROM messages WHERE chat_id = ?1", [chat_id])
-                .await?
+            conn.query(
+                "SELECT MIN(id) FROM messages WHERE chat_id = ?1 AND from_cache = 0",
+                [chat_id],
+            )
+            .await?
         };
         if let Some(row) = rows.next().await? {
             Ok(row.get::<Option<i64>>(0)?)
@@ -1579,6 +1707,119 @@ mod tests {
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].id, 1);
 
+        Ok(())
+    }
+
+    fn cached(id: i64, text: &str, media_type: Option<&str>) -> Message {
+        Message {
+            id,
+            chat_id: 42,
+            sender_id: 7,
+            ts: Utc::now(),
+            edit_ts: None,
+            from_me: false,
+            text: text.into(),
+            media_type: media_type.map(str::to_string),
+            media_path: None,
+            reply_to_id: None,
+            topic_id: None,
+            snippet: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_rows_do_not_move_the_backfill_offset() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().to_string_lossy()).await?;
+        store
+            .cache_messages(&[cached(5, "old hit", Some("photo")), cached(90, "new", None)])
+            .await?;
+        assert_eq!(store.get_oldest_message_id(42, None).await?, None);
+
+        // Syncing the same message makes it part of the contiguous history,
+        // and caching it again does not undo that.
+        store
+            .upsert_message(UpsertMessageParams {
+                id: 90,
+                chat_id: 42,
+                sender_id: 7,
+                ts: Utc::now(),
+                edit_ts: None,
+                from_me: false,
+                text: "new".into(),
+                media_type: None,
+                media_path: None,
+                reply_to_id: None,
+                topic_id: None,
+            })
+            .await?;
+        store.cache_messages(&[cached(90, "new", None)]).await?;
+        assert_eq!(store.get_oldest_message_id(42, None).await?, Some(90));
+
+        let by_type = |media_type: &str| SearchMessagesParams {
+            query: None,
+            chat_id: Some(42),
+            topic_id: None,
+            from: None,
+            limit: 10,
+            media_type: Some(media_type.into()),
+            after: None,
+            before: None,
+            ignore_chats: vec![],
+            ignore_channels: false,
+        };
+        assert_eq!(store.search_messages(by_type("photo")).await?.len(), 1);
+        assert_eq!(store.search_messages(by_type(ANY_MEDIA)).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rows_from_an_older_database_count_as_synced() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("tgcli.db");
+        {
+            let db = Builder::new_local(&path.to_string_lossy()).build().await?;
+            let conn = db.connect()?;
+            conn.execute(
+                "CREATE TABLE messages (
+                    id INTEGER NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    sender_id INTEGER NOT NULL DEFAULT 0,
+                    ts TEXT NOT NULL,
+                    edit_ts TEXT,
+                    from_me INTEGER NOT NULL DEFAULT 0,
+                    text TEXT NOT NULL DEFAULT '',
+                    media_type TEXT,
+                    media_path TEXT,
+                    reply_to_id INTEGER,
+                    topic_id INTEGER,
+                    PRIMARY KEY (chat_id, id)
+                )",
+                (),
+            )
+            .await?;
+            conn.execute(
+                "INSERT INTO messages (id, chat_id, ts, text)
+                 VALUES (50, 42, '2026-01-10T10:00:00+00:00', 'synced')",
+                (),
+            )
+            .await?;
+        }
+        let store = Store::open(&dir.path().to_string_lossy()).await?;
+        store.cache_messages(&[cached(5, "old hit", None)]).await?;
+        assert_eq!(store.get_oldest_message_id(42, None).await?, Some(50));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn database_belongs_to_one_account() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().to_string_lossy()).await?;
+        assert!(store.claim_account(1).await?);
+        assert!(store.claim_account(2).await?, "an empty database can move");
+        store.cache_messages(&[cached(5, "hi", None)]).await?;
+        assert!(store.claim_account(2).await?);
+        assert!(!store.claim_account(1).await?);
         Ok(())
     }
 

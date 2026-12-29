@@ -5,9 +5,10 @@ description: Read, search and send Telegram messages from the command line with 
 
 # tgcli
 
-`tgcli` is a Telegram client CLI. It syncs chats and messages into a local
-database, reads and searches that database offline, and talks to Telegram for
-anything that sends or changes something.
+`tgcli` is a Telegram client CLI. It reads and searches either a local
+database filled by `sync` (the default) or Telegram itself
+(`--source cloud`), and talks to Telegram for anything that sends or changes
+something.
 
 ## Before you start
 
@@ -15,8 +16,9 @@ anything that sends or changes something.
    Telegram exits with code 3 when the session is not logged in.
 2. If it says you are not authenticated, log in with the steps below. Ask the user for
    each value; never guess or reuse one.
-3. Pull recent data: `tgcli sync --quiet`. Reads (`chats list`,
-   `messages list`, `messages search`) only see what was synced.
+3. For current data, add `--source cloud` to a read. It needs no sync. Or
+   pull recent data with `tgcli sync --quiet`: without `--source cloud`, reads
+   only see what was synced or read before.
 
 ## Logging in
 
@@ -57,7 +59,8 @@ printf '%s\n' "$PASSWORD" | tgcli auth password   # only when 2FA is on
 - an `@username`: `--to @alice`
 - an exact chat or contact name (case-insensitive): `--chat "Project Alpha"`
 
-Names are looked up in the local database. If a name matches several chats,
+Names are looked up in the local database, or on Telegram with
+`--source cloud`. If a name matches several chats,
 the error lists their IDs; pick one and pass it. If nothing matches, run
 `tgcli sync` or find the chat with `tgcli chats list --query <text>`.
 
@@ -72,7 +75,8 @@ tgcli messages list --chat "Project Alpha" --since yesterday --output markdown
 tgcli messages list --today --ignore-channels --output markdown   # all chats, today
 tgcli messages search "invoice" --output markdown    # local search
 tgcli messages search "invoice" --chat @alice --from @bob
-tgcli messages search "invoice" --global      # Telegram server search
+tgcli messages search "invoice" --source cloud    # search on Telegram
+tgcli messages list --chat @alice --source cloud  # live, no sync
 tgcli messages show --chat @alice --id 4567
 tgcli messages context --chat @alice --id 4567 --before 5 --after 5 --output markdown
 tgcli messages fetch --chat @alice --limit 200       # backfill older history
@@ -88,6 +92,12 @@ tgcli folders list
 tgcli stickers list
 tgcli profile show
 ```
+
+`--source cloud` works on `chats list|show`, `contacts`, `messages
+list|search|show|context`, `topics` and `export`. If it fails, tell the user
+before you use local data instead: local data can be stale. If it prints
+`Note: Incomplete`, narrow it with `--chat`, `--after` or `--before`, or say
+what is missing.
 
 Time flags (`--since`, `--until`, `--after`, `--before` on `messages list`)
 take RFC3339, `YYYY-MM-DD`, `today`, `yesterday` or `"2 days ago"`.
@@ -163,14 +173,14 @@ tgcli sync                # summary as JSON
 tgcli sync chats                 # chat list only
 tgcli sync msgs --chat @alice    # messages for chats already in the database
 tgcli sync --download-media      # also save media under <store>/media
-tgcli export --chat @alice --format html > alice.html
+tgcli export --chat @alice --format html --file alice.html
 tgcli messages export --chat @alice --format csv > alice.csv
 tgcli daemon --stream            # stay connected, print new messages as JSONL
 tgcli daemon-service install     # run the daemon in the background (systemd or launchd)
 tgcli daemon-service status
 ```
 
-The daemon keeps the database current while it runs, so reads need no sync.
+The daemon keeps the database current while it runs, so local reads need no sync.
 
 ## Accounts and storage
 
@@ -192,7 +202,7 @@ tgcli clear --yes                # empty the local database, keep the login
 tgcli wipe --yes                 # delete tgcli.db, keep the login
 tgcli skill install              # install this guide for detected coding agents
 tgcli skill show                 # print this guide
-tgcli mcp                        # serve these commands as MCP tools on stdio
+tgcli mcp                        # serve these commands as MCP tools; reads are cloud by default
 tgcli completions zsh
 tgcli version
 ```

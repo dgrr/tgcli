@@ -1,5 +1,5 @@
-use crate::app::App;
-use crate::store::Store;
+use crate::cloud::{self, Source};
+use crate::store::{self, Store};
 use crate::Cli;
 use anyhow::Result;
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
@@ -25,7 +25,7 @@ pub struct ExportArgs {
 
     /// Output file path (defaults to stdout for JSON, chat_<id>.html for HTML)
     #[arg(long, short = 'o')]
-    pub output: Option<String>,
+    pub file: Option<String>,
 
     /// Only messages after this date (YYYY-MM-DD or RFC3339)
     #[arg(long)]
@@ -35,9 +35,13 @@ pub struct ExportArgs {
     #[arg(long)]
     pub until: Option<String>,
 
-    /// Fetch messages from Telegram API instead of local database
+    /// Read from Telegram, same as --source cloud
     #[arg(long)]
     pub fetch: bool,
+
+    /// Where to read (default: local)
+    #[arg(long, value_enum)]
+    pub source: Option<Source>,
 
     /// Maximum number of messages to export (default: all)
     #[arg(long)]
@@ -45,28 +49,29 @@ pub struct ExportArgs {
 }
 
 pub async fn run(cli: &Cli, args: &ExportArgs) -> Result<()> {
+    let source = Source::pick(args.source, args.fetch, "--fetch")?;
     let store = Store::open(&cli.store_dir()).await?;
-
-    // Get chat info
-    let chat = store.get_chat(args.chat).await?;
-    let chat_name = chat
-        .as_ref()
-        .map(|c| c.name.clone())
-        .unwrap_or_else(|| format!("Chat {}", args.chat));
 
     // Parse date filters
     let since = args.since.as_deref().map(parse_date).transpose()?;
     let until = args.until.as_deref().map(parse_date).transpose()?;
 
     // Collect messages
-    let messages = if args.fetch {
-        // Fetch from Telegram API
-        let app = App::new(cli).await?;
-        fetch_messages_from_api(&app, args.chat, since, until, args.limit).await?
-    } else {
-        // Use local database
-        fetch_messages_from_store(&store, args.chat, since, until, args.limit).await?
+    let messages = match source {
+        Source::Cloud => {
+            fetch_messages_from_api(cli, &store, args.chat, since, until, args.limit).await?
+        }
+        Source::Local => {
+            fetch_messages_from_store(&store, args.chat, since, until, args.limit).await?
+        }
     };
+
+    // Read after the messages: a cloud read refreshes the stored chat.
+    let chat_name = store
+        .get_chat(args.chat)
+        .await?
+        .map(|c| c.name)
+        .unwrap_or_else(|| format!("Chat {}", args.chat));
 
     eprintln!(
         "Exporting {} messages from \"{}\"...",
@@ -77,11 +82,11 @@ pub async fn run(cli: &Cli, args: &ExportArgs) -> Result<()> {
     // Export based on format
     match args.format {
         ExportFormat::Json => {
-            export_json(&messages, args.output.as_deref())?;
+            export_json(&messages, args.file.as_deref())?;
         }
         ExportFormat::Html => {
             let output_path = args
-                .output
+                .file
                 .clone()
                 .unwrap_or_else(|| format!("chat_{}.html", args.chat));
             export_html(&messages, &output_path, &chat_name, args.chat)?;
@@ -130,9 +135,12 @@ async fn fetch_messages_from_store(
         })
         .await?;
 
-    Ok(msgs
-        .into_iter()
-        .map(|m| ExportMessage {
+    Ok(msgs.into_iter().map(ExportMessage::from).collect())
+}
+
+impl From<store::Message> for ExportMessage {
+    fn from(m: store::Message) -> Self {
+        Self {
             id: m.id,
             chat_id: m.chat_id,
             sender_id: m.sender_id,
@@ -143,69 +151,36 @@ async fn fetch_messages_from_store(
             media_type: m.media_type,
             reply_to_id: m.reply_to_id,
             topic_id: m.topic_id,
-        })
-        .collect())
+        }
+    }
 }
 
+/// Read the chat from Telegram, oldest first. Both bounds are inclusive.
 async fn fetch_messages_from_api(
-    app: &App,
+    cli: &Cli,
+    store: &Store,
     chat_id: i64,
     since: Option<DateTime<Utc>>,
     until: Option<DateTime<Utc>>,
     limit: Option<usize>,
 ) -> Result<Vec<ExportMessage>> {
-    let peer_ref = resolve_peer_ref(app, chat_id).await?;
-
-    let mut message_iter = app.tg.client.iter_messages(peer_ref);
-    let mut messages = Vec::new();
-    let max_count = limit.unwrap_or(usize::MAX);
-
-    while let Some(msg) = message_iter.next().await? {
-        let msg_ts = crate::tg::to_chrono(msg.date());
-
-        // Apply date filters
-        if let Some(ref since_ts) = since {
-            if msg_ts < *since_ts {
-                // Messages are in reverse chronological order, so we can stop
-                break;
-            }
-        }
-        if let Some(ref until_ts) = until {
-            if msg_ts > *until_ts {
-                continue;
-            }
-        }
-
-        let sender_id = msg
-            .sender()
-            .map(|s| s.id().bare_id_unchecked())
-            .unwrap_or(0);
-        let from_me = msg.outgoing();
-
-        messages.push(ExportMessage {
-            id: msg.id() as i64,
-            chat_id,
-            sender_id,
-            from_me,
-            ts: msg_ts.to_rfc3339(),
-            edit_ts: msg
-                .edit_date()
-                .map(crate::tg::to_chrono)
-                .map(|t| t.to_rfc3339()),
-            text: msg.text().to_string(),
-            media_type: msg.media().map(|_| "media".to_string()),
-            reply_to_id: msg.reply_to_message_id().map(|id| id as i64),
-            topic_id: None, // TODO: extract topic_id if needed
-        });
-
-        if messages.len() >= max_count {
-            break;
-        }
-    }
-
-    // Reverse to chronological order
+    let params = store::SearchMessagesParams {
+        query: None,
+        chat_id: Some(chat_id),
+        topic_id: None,
+        from: None,
+        limit: limit.map_or(i64::MAX, |l| i64::try_from(l).unwrap_or(i64::MAX)),
+        media_type: None,
+        after: since,
+        before: until.and_then(|t| DateTime::from_timestamp(t.timestamp() + 1, 0)),
+        ignore_chats: vec![],
+        ignore_channels: false,
+    };
+    let app = cloud::connect(cli).await?;
+    let result = cloud::read_all_messages(&app, &params).await;
+    let mut messages = cloud::finish_messages(app, store, result).await?.messages;
     messages.reverse();
-    Ok(messages)
+    Ok(messages.into_iter().map(ExportMessage::from).collect())
 }
 
 fn export_json(messages: &[ExportMessage], output: Option<&str>) -> Result<()> {
@@ -492,19 +467,5 @@ fn parse_date(s: &str) -> Result<DateTime<Utc>> {
     anyhow::bail!(
         "Invalid date format: '{}'. Use: YYYY-MM-DD, RFC3339, 'today', or 'yesterday'",
         s
-    )
-}
-
-async fn resolve_peer_ref(app: &App, chat_id: i64) -> Result<grammers_session::types::PeerRef> {
-    let mut dialogs = app.tg.client.iter_dialogs();
-    while let Some(dialog) = dialogs.next().await? {
-        let peer = dialog.peer();
-        if peer.id().bare_id_unchecked() == chat_id {
-            return crate::tg::peer_ref(peer).await;
-        }
-    }
-    anyhow::bail!(
-        "Chat {} not found. Run `tgcli sync` to refresh your chat list.",
-        chat_id
     )
 }

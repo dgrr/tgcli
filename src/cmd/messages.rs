@@ -1,5 +1,6 @@
 use crate::app::buttons::{ButtonInfo, ClickOutcome, ClickParams, ClickTarget};
 use crate::app::App;
+use crate::cloud::{self, Source};
 use crate::out;
 use crate::store::{self, Store};
 use crate::Cli;
@@ -64,8 +65,11 @@ pub enum MessagesCommand {
         /// Stream messages as JSONL (one JSON object per line)
         #[arg(long)]
         stream: bool,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
-    /// Search messages (local, or on Telegram with --global)
+    /// Search messages
     ///
     /// Covers bulk reads across all chats, such as every message the user sent across all chats (use --from me, with or without a query).
     Search {
@@ -104,9 +108,12 @@ pub enum MessagesCommand {
         /// Exclude channels
         #[arg(long)]
         ignore_channels: bool,
-        /// Search across all chats via Telegram API (ignores local FTS)
+        /// Search on Telegram, same as --source cloud
         #[arg(long)]
         global: bool,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
     /// Export messages to stdout (JSON or CSV)
     Export {
@@ -146,6 +153,9 @@ pub enum MessagesCommand {
         /// Messages after
         #[arg(long, default_value = "5")]
         after: i64,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
     /// Show a single message
     Show {
@@ -155,6 +165,9 @@ pub enum MessagesCommand {
         /// Message ID
         #[arg(long)]
         id: i64,
+        /// Where to read (default: local)
+        #[arg(long, value_enum)]
+        source: Option<Source>,
     },
     /// Delete messages from a chat (always deletes for everyone)
     Delete {
@@ -351,21 +364,21 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
             ignore_chats,
             ignore_channels,
             stream,
+            source,
         } => {
             let bounds =
                 resolve_time_bounds(after.as_deref(), before.as_deref(), *today, *yesterday)?;
 
-            let msgs = store
-                .list_messages(store::ListMessagesParams {
-                    chat_id: *chat,
-                    topic_id: *topic,
-                    limit: *limit,
-                    after: bounds.after,
-                    before: bounds.before,
-                    ignore_chats: ignore_chats.clone(),
-                    ignore_channels: *ignore_channels,
-                })
-                .await?;
+            let params = store::ListMessagesParams {
+                chat_id: *chat,
+                topic_id: *topic,
+                limit: *limit,
+                after: bounds.after,
+                before: bounds.before,
+                ignore_chats: ignore_chats.clone(),
+                ignore_channels: *ignore_channels,
+            };
+            let (msgs, notes) = list_messages(cli, &store, params, *source).await?;
 
             if *stream {
                 // Stream as JSONL (one JSON object per line)
@@ -384,9 +397,9 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
                     println!("{}", serde_json::to_string(&obj).unwrap_or_default());
                 }
             } else if cli.output.is_json() {
-                out::write_json(&serde_json::json!({
-                    "messages": msgs,
-                }))?;
+                let mut body = serde_json::json!({ "messages": msgs });
+                add_cloud_fields(&mut body, notes.as_deref());
+                out::write_json(&body)?;
             } else if cli.output.is_markdown() {
                 cli.output.write_titled(&msgs, "Messages")?;
             } else {
@@ -407,64 +420,63 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
             ignore_chats,
             ignore_channels,
             global,
+            source,
         } => {
+            let source = Source::pick(*source, *global, "--global")?;
             let trimmed_query = query.as_deref().map(str::trim).filter(|q| !q.is_empty());
-            if *global {
-                let Some(q) = trimmed_query else {
-                    anyhow::bail!("--global requires a search query");
-                };
-                // Global search via Telegram API
-                let app = App::new(cli).await?;
-                let results = app.global_search(q, *chat, *limit as usize).await?;
+            let bounds =
+                resolve_time_bounds(after.as_deref(), before.as_deref(), *today, *yesterday)?;
+            let params = store::SearchMessagesParams {
+                query: trimmed_query.map(str::to_string),
+                chat_id: *chat,
+                topic_id: *topic,
+                from: *from,
+                limit: *limit,
+                media_type: media_type.clone(),
+                after: bounds.after,
+                before: bounds.before,
+                ignore_chats: ignore_chats.clone(),
+                ignore_channels: *ignore_channels,
+            };
+            let title = match (trimmed_query, source) {
+                (Some(q), Source::Cloud) => format!("Telegram Search Results for \"{}\"", q),
+                (Some(q), Source::Local) => format!("Search Results for \"{}\"", q),
+                (None, _) => "Search Results".to_string(),
+            };
 
-                if cli.output.is_json() {
-                    out::write_json(&serde_json::json!({
-                        "messages": results,
-                        "global": true,
-                    }))?;
-                } else if cli.output.is_markdown() {
-                    cli.output
-                        .write_titled(&results, &format!("Global Search Results for \"{}\"", q))?;
-                } else {
-                    cli.output.write(&results)?;
-                    eprintln!("\nSearched via Telegram API (global search)");
+            match source {
+                Source::Cloud => {
+                    let read = cloud::fetch_messages(cli, &store, &params).await?;
+                    if cli.output.is_json() {
+                        let mut body = serde_json::json!({
+                            "messages": read.messages,
+                            "global": true,
+                        });
+                        add_cloud_fields(&mut body, Some(&read.notes));
+                        out::write_json(&body)?;
+                    } else if cli.output.is_markdown() {
+                        cli.output.write_titled(&read.messages, &title)?;
+                    } else {
+                        cli.output.write(&read.messages)?;
+                        eprintln!("\nSearched on Telegram");
+                    }
                 }
-            } else {
-                let bounds =
-                    resolve_time_bounds(after.as_deref(), before.as_deref(), *today, *yesterday)?;
-
-                // Local search (FTS/LIKE with query, or filter-only without query)
-                let msgs = store
-                    .search_messages(store::SearchMessagesParams {
-                        query: trimmed_query.map(str::to_string),
-                        chat_id: *chat,
-                        topic_id: *topic,
-                        from: *from,
-                        limit: *limit,
-                        media_type: media_type.clone(),
-                        after: bounds.after,
-                        before: bounds.before,
-                        ignore_chats: ignore_chats.clone(),
-                        ignore_channels: *ignore_channels,
-                    })
-                    .await?;
-
-                if cli.output.is_json() {
-                    out::write_json(&serde_json::json!({
-                        "messages": msgs,
-                        "fts": store.has_fts(),
-                        "global": false,
-                    }))?;
-                } else if cli.output.is_markdown() {
-                    let title = match trimmed_query {
-                        Some(q) => format!("Search Results for \"{}\"", q),
-                        None => "Search Results".to_string(),
-                    };
-                    cli.output.write_titled(&msgs, &title)?;
-                } else {
-                    cli.output.write(&msgs)?;
-                    if trimmed_query.is_some() && !store.has_fts() {
-                        eprintln!("Note: FTS5 not enabled; search is using LIKE (slow).");
+                Source::Local => {
+                    // FTS/LIKE with a query, or filters only without one
+                    let msgs = store.search_messages(params).await?;
+                    if cli.output.is_json() {
+                        out::write_json(&serde_json::json!({
+                            "messages": msgs,
+                            "fts": store.has_fts(),
+                            "global": false,
+                        }))?;
+                    } else if cli.output.is_markdown() {
+                        cli.output.write_titled(&msgs, &title)?;
+                    } else {
+                        cli.output.write(&msgs)?;
+                        if trimmed_query.is_some() && !store.has_fts() {
+                            eprintln!("Note: FTS5 not enabled; search is using LIKE (slow).");
+                        }
                     }
                 }
             }
@@ -474,8 +486,16 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
             id,
             before,
             after,
+            source,
         } => {
-            let msgs = store.message_context(*chat, *id, *before, *after).await?;
+            let msgs = match Source::pick(*source, false, "")? {
+                Source::Local => store.message_context(*chat, *id, *before, *after).await?,
+                Source::Cloud => {
+                    let app = cloud::connect(cli).await?;
+                    let read = cloud::read_context(&app, *chat, *id, *before, *after).await;
+                    cloud::finish_messages(app, &store, read).await?.messages
+                }
+            };
 
             if cli.output.is_json() {
                 out::write_json(&msgs)?;
@@ -486,8 +506,18 @@ pub async fn run(cli: &Cli, cmd: &MessagesCommand) -> Result<()> {
                 cli.output.write(&msgs)?;
             }
         }
-        MessagesCommand::Show { chat, id } => {
-            let msg = store.get_message(*chat, *id).await?;
+        MessagesCommand::Show { chat, id, source } => {
+            let msg = match Source::pick(*source, false, "")? {
+                Source::Local => store.get_message(*chat, *id).await?,
+                Source::Cloud => {
+                    let app = cloud::connect(cli).await?;
+                    let read = cloud::read_message(&app, *chat, *id).await;
+                    cloud::finish_messages(app, &store, read)
+                        .await?
+                        .messages
+                        .pop()
+                }
+            };
             match msg {
                 Some(m) => {
                     cli.output.write(&m)?;
@@ -797,6 +827,35 @@ fn print_click(outcome: &ClickOutcome, waited: bool) {
     }
     if waited && outcome.new_messages.is_empty() {
         println!("No reply from the bot within the wait window.");
+    }
+}
+
+/// Read a message list, oldest first. The second value holds a cloud read's
+/// notes on what it could not cover, and is `None` for a local read.
+pub(crate) async fn list_messages(
+    cli: &Cli,
+    store: &Store,
+    params: store::ListMessagesParams,
+    source: Option<Source>,
+) -> Result<(Vec<store::Message>, Option<Vec<String>>)> {
+    match Source::pick(source, false, "")? {
+        Source::Local => Ok((store.list_messages(params).await?, None)),
+        Source::Cloud => {
+            let params = store::SearchMessagesParams::from_list(params);
+            let mut read = cloud::fetch_messages(cli, store, &params).await?;
+            read.messages.reverse();
+            Ok((read.messages, Some(read.notes)))
+        }
+    }
+}
+
+/// Mark a JSON body as a cloud read, and whether it covers everything asked.
+/// Local bodies keep their shape.
+pub(crate) fn add_cloud_fields(body: &mut serde_json::Value, notes: Option<&[String]>) {
+    if let Some(notes) = notes {
+        body["source"] = serde_json::json!("cloud");
+        body["complete"] = serde_json::json!(notes.is_empty());
+        body["notes"] = serde_json::json!(notes);
     }
 }
 
