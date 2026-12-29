@@ -5,10 +5,9 @@ description: Read, search and send Telegram messages from the command line with 
 
 # tgcli
 
-`tgcli` is a Telegram client CLI. It reads and searches either a local
-database filled by `sync` (the default) or Telegram itself
-(`--source cloud`), and talks to Telegram for anything that sends or changes
-something.
+`tgcli` is a Telegram client CLI. It reads and searches Telegram live by
+default, or a local database with `--source local`, and talks to Telegram for
+anything that sends or changes something.
 
 ## Before you start
 
@@ -16,9 +15,8 @@ something.
    Telegram exits with code 3 when the session is not logged in.
 2. If it says you are not authenticated, log in with the steps below. Ask the user for
    each value; never guess or reuse one.
-3. For current data, add `--source cloud` to a read. It needs no sync. Or
-   pull recent data with `tgcli sync --quiet`: without `--source cloud`, reads
-   only see what was synced or read before.
+3. Reads are live and need no sync. `tgcli sync --quiet` is only for local
+   reads: with `--source local`, a read sees what was synced or read before.
 
 ## Logging in
 
@@ -59,8 +57,8 @@ printf '%s\n' "$PASSWORD" | tgcli auth password   # only when 2FA is on
 - an `@username`: `--to @alice`
 - an exact chat or contact name (case-insensitive): `--chat "Project Alpha"`
 
-Names are looked up in the local database, or on Telegram with
-`--source cloud`. If a name matches several chats,
+Live reads look names up on Telegram. `--source local` reads and commands that
+change something use the local database. If a name matches several chats,
 the error lists their IDs; pick one and pass it. If nothing matches, run
 `tgcli sync` or find the chat with `tgcli chats list --query <text>`.
 
@@ -68,15 +66,14 @@ the error lists their IDs; pick one and pass it. If nothing matches, run
 
 ```bash
 tgcli chats list --limit 20 --output markdown        # recent chats
-tgcli chats list --query alpha                # filter local chats by name
+tgcli chats list --query alpha                # filter chats by name
 tgcli chats show --chat @alice                # one chat
 tgcli messages list --chat @alice --limit 30 --output markdown
 tgcli messages list --chat "Project Alpha" --since yesterday --output markdown
 tgcli messages list --today --ignore-channels --output markdown   # all chats, today
-tgcli messages search "invoice" --output markdown    # local search
+tgcli messages search "invoice" --output markdown    # search on Telegram
+tgcli messages search "invoice" --source local    # offline, full-text syntax
 tgcli messages search "invoice" --chat @alice --from @bob
-tgcli messages search "invoice" --source cloud    # search on Telegram
-tgcli messages list --chat @alice --source cloud  # live, no sync
 tgcli messages show --chat @alice --id 4567
 tgcli messages context --chat @alice --id 4567 --before 5 --after 5 --output markdown
 tgcli messages fetch --chat @alice --limit 200       # backfill older history
@@ -93,8 +90,8 @@ tgcli stickers list
 tgcli profile show
 ```
 
-`--source cloud` works on `chats list|show`, `contacts`, `messages
-list|search|show|context`, `topics` and `export`. If it fails, tell the user
+`--source local` works on `chats list|show`, `contacts`, `messages
+list|search|show|context`, `topics` and `export`. If a live read fails, tell the user
 before you use local data instead: local data can be stale. If it prints
 `Note: Incomplete`, narrow it with `--chat`, `--after` or `--before`, or say
 what is missing.
@@ -202,7 +199,7 @@ tgcli clear --yes                # empty the local database, keep the login
 tgcli wipe --yes                 # delete tgcli.db, keep the login
 tgcli skill install              # install this guide for detected coding agents
 tgcli skill show                 # print this guide
-tgcli mcp                        # serve these commands as MCP tools; reads are cloud by default
+tgcli mcp                        # serve these commands as MCP tools
 tgcli completions zsh
 tgcli version
 ```

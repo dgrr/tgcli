@@ -18,7 +18,7 @@ pub enum TopicsCommand {
         /// Sync topics from Telegram before listing
         #[arg(long)]
         sync: bool,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },
@@ -39,7 +39,7 @@ pub enum TopicsCommand {
         /// Only messages before this time (RFC3339 or YYYY-MM-DD)
         #[arg(long)]
         before: Option<String>,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },

@@ -13,7 +13,7 @@ pub enum ContactsCommand {
         /// Limit results
         #[arg(long)]
         limit: Option<i64>,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },
@@ -25,7 +25,7 @@ pub enum ContactsCommand {
         /// Limit results
         #[arg(long, default_value = "50")]
         limit: i64,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },
@@ -34,7 +34,7 @@ pub enum ContactsCommand {
         /// User ID (as --user it also takes an @username or exact name)
         #[arg(long, visible_alias = "user")]
         id: i64,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },

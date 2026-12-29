@@ -534,7 +534,7 @@ async fn cloud_reads_fail_instead_of_returning_local_rows() {
 }
 
 #[tokio::test]
-async fn cli_reads_stay_local_by_default() {
+async fn cli_reads_are_cloud_by_default() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = dir.path().to_string_lossy().to_string();
     seed_store(&store).await;
@@ -546,13 +546,28 @@ async fn cli_reads_stay_local_by_default() {
             .output()
             .expect("run tgcli")
     };
-    let local = run(&["--json", "messages", "list", "--chat", "@alice_ex"]);
+    let local = run(&[
+        "--json",
+        "messages",
+        "list",
+        "--chat",
+        "@alice_ex",
+        "--source",
+        "local",
+    ]);
     assert!(local.status.success());
     let body: Value = serde_json::from_slice(&local.stdout).expect("json output");
     assert_eq!(body, json!({ "messages": [] }));
 
     let file = dir.path().join("export.json");
-    let export = run(&["export", "--chat", "202", "--file", file.to_str().unwrap()]);
+    let export = run(&[
+        "export",
+        "--source=local",
+        "--chat",
+        "202",
+        "--file",
+        file.to_str().unwrap(),
+    ]);
     assert!(
         export.status.success(),
         "{}",
@@ -563,7 +578,15 @@ async fn cli_reads_stay_local_by_default() {
     let contradiction = run(&["chats", "list", "--folder", "1", "--active"]);
     assert!(String::from_utf8_lossy(&contradiction.stderr).contains("cannot be combined"));
 
-    let cloud = run(&["messages", "list", "--source", "cloud"]);
-    assert_eq!(cloud.status.code(), Some(3));
-    assert!(cloud.stdout.is_empty());
+    // No session file, so these stop before they connect.
+    for args in [
+        &["messages", "list"][..],
+        &["messages", "list", "--chat", "@alice_ex"],
+        &["chats", "list"],
+        &["export", "--chat", "202"],
+    ] {
+        let cloud = run(args);
+        assert_eq!(cloud.status.code(), Some(3), "{args:?}");
+        assert!(cloud.stdout.is_empty(), "{args:?}");
+    }
 }

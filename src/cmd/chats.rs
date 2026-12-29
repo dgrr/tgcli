@@ -29,7 +29,7 @@ pub enum ChatsCommand {
         /// Show only non-archived chats
         #[arg(long, conflicts_with = "archived")]
         active: bool,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },
@@ -38,7 +38,7 @@ pub enum ChatsCommand {
         /// Chat ID (as --chat it also takes an @username or exact name)
         #[arg(long, visible_alias = "chat")]
         id: i64,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },

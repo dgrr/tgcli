@@ -179,17 +179,28 @@ fn check_label(flag: &str, label: &str, id: i64, entity: &EntityIdentity) -> Res
     )
 }
 
-/// Whether argv is a cloud read, before clap has parsed it.
+/// Whether argv is a cloud read, before clap has parsed it: a command with a
+/// `--source` option that does not ask for `local`.
 fn is_cloud_read(args: &[OsString]) -> bool {
-    let flags: Vec<&str> = args
+    let words: Vec<&str> = args
         .iter()
+        .skip(1)
         .map(|a| a.to_str().unwrap_or(""))
         .take_while(|a| *a != "--")
         .collect();
-    flags
-        .iter()
-        .any(|a| ["--source=cloud", "--global", "--fetch"].contains(a))
-        || flags.windows(2).any(|w| w == ["--source", "cloud"])
+    let root = crate::help::command();
+    let mut command = &root;
+    let mut is_value = false;
+    for word in &words {
+        if !is_value {
+            command = command.find_subcommand(word).unwrap_or(command);
+        }
+        // Global options that take a value can come before the command.
+        is_value = ["--store", "--output"].contains(word);
+    }
+    command.get_arguments().any(|a| a.get_id() == "source")
+        && !words.contains(&"--source=local")
+        && !words.windows(2).any(|w| w == ["--source", "local"])
 }
 
 /// Open chats and contacts whose username or full name equals `name`, by the
@@ -407,16 +418,19 @@ mod tests {
     #[test]
     fn cloud_reads_are_seen_before_parsing() {
         for args in [
-            &["tgcli", "messages", "list", "--source=cloud"][..],
+            &["tgcli", "messages", "list"][..],
+            &["tgcli", "--store", "send", "messages", "list"],
             &["tgcli", "messages", "list", "--source", "cloud"],
-            &["tgcli", "messages", "search", "--global", "--", "x"],
+            &["tgcli", "messages", "search", "--", "--source=local"],
+            &["tgcli", "export", "--chat", "Team"],
         ] {
             assert!(is_cloud_read(&argv(args)), "{args:?}");
         }
         for args in [
             &["tgcli", "messages", "list", "--source", "local"][..],
-            &["tgcli", "messages", "search", "--", "--global"],
-            &["tgcli", "send", "--to", "Alice", "--message=--global"],
+            &["tgcli", "--json", "chats", "show", "--source=local"],
+            &["tgcli", "messages", "delete", "--chat", "Team"],
+            &["tgcli", "send", "--to", "Alice", "--message", "export"],
         ] {
             assert!(!is_cloud_read(&argv(args)), "{args:?}");
         }
@@ -487,6 +501,7 @@ mod tests {
             "show",
             "--chat",
             "Ops (2026)",
+            "--source=local",
         ]))
         .await?;
         assert_eq!(out[6], OsString::from("500"));
@@ -499,6 +514,7 @@ mod tests {
             "show",
             "--chat",
             "Alice Example (20)",
+            "--source=local",
         ]))
         .await?;
         assert_eq!(out2[6], OsString::from("20"));
@@ -511,6 +527,7 @@ mod tests {
             "show",
             "--chat",
             "Bob Sample (20)",
+            "--source=local",
         ]))
         .await
         .unwrap_err();

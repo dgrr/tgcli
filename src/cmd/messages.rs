@@ -65,7 +65,7 @@ pub enum MessagesCommand {
         /// Stream messages as JSONL (one JSON object per line)
         #[arg(long)]
         stream: bool,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },
@@ -111,7 +111,7 @@ pub enum MessagesCommand {
         /// Search on Telegram, same as --source cloud
         #[arg(long)]
         global: bool,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },
@@ -153,7 +153,7 @@ pub enum MessagesCommand {
         /// Messages after
         #[arg(long, default_value = "5")]
         after: i64,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },
@@ -165,7 +165,7 @@ pub enum MessagesCommand {
         /// Message ID
         #[arg(long)]
         id: i64,
-        /// Where to read (default: local)
+        /// Where to read (default: cloud)
         #[arg(long, value_enum)]
         source: Option<Source>,
     },

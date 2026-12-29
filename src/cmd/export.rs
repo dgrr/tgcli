@@ -39,7 +39,7 @@ pub struct ExportArgs {
     #[arg(long)]
     pub fetch: bool,
 
-    /// Where to read (default: local)
+    /// Where to read (default: cloud)
     #[arg(long, value_enum)]
     pub source: Option<Source>,
 

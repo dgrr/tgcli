@@ -573,12 +573,12 @@ async fn cache_keeps_sync_state_and_refuses_another_account() -> Result<()> {
 }
 
 #[test]
-fn source_defaults_to_local_and_rejects_contradictions() -> Result<()> {
-    assert_eq!(Source::pick(None, false, "--global")?, Source::Local);
+fn source_defaults_to_cloud_and_rejects_contradictions() -> Result<()> {
+    assert_eq!(Source::pick(None, false, "--global")?, Source::Cloud);
     assert_eq!(Source::pick(None, true, "--global")?, Source::Cloud);
     assert_eq!(
-        Source::pick(Some(Source::Cloud), true, "--global")?,
-        Source::Cloud
+        Source::pick(Some(Source::Local), false, "--global")?,
+        Source::Local
     );
     assert!(Source::pick(Some(Source::Local), true, "--global").is_err());
     Ok(())

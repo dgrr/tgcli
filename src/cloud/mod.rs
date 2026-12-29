@@ -31,15 +31,13 @@ pub enum Source {
 
 impl Source {
     /// The source to use, given `--source` and an older flag that also means
-    /// cloud (`--global`, `--fetch`). The CLI default is the local database.
+    /// cloud (`--global`, `--fetch`). Reads are live unless local is asked for.
     pub fn pick(source: Option<Source>, cloud_flag: bool, flag: &str) -> Result<Source> {
         match (source, cloud_flag) {
             (Some(Source::Local), true) => {
                 anyhow::bail!("{flag} reads from Telegram; it cannot be used with --source local")
             }
-            (_, true) => Ok(Source::Cloud),
-            (Some(source), false) => Ok(source),
-            (None, false) => Ok(Source::Local),
+            (source, _) => Ok(source.unwrap_or(Source::Cloud)),
         }
     }
 }

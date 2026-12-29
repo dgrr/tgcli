@@ -65,7 +65,7 @@ undone (sending, editing, deleting, reacting, joining, leaving, banning, pressin
 and show them the exact text and recipient first. If a tool says the session is not \
 authenticated, log in with auth_start and auth_code, asking the user for each value.";
 
-/// Replaces the CLI help of `--source`, whose default is the other way round.
+/// Replaces the short CLI help of `--source`, so agents know the trade-off.
 const SOURCE_HELP: &str = "cloud (default): query Telegram live, no sync needed. local: read only \
 the local database, which works offline but can be stale or have gaps";
 
@@ -221,9 +221,6 @@ impl Tool {
             let Some(value) = args.get(&p.name).filter(|v| !v.is_null()) else {
                 if p.required {
                     return Err(format!("missing required argument `{}`", p.name));
-                }
-                if p.is_source() {
-                    argv.push(format!("--{SOURCE}={CLOUD}"));
                 }
                 continue;
             };
@@ -914,7 +911,6 @@ mod tests {
                 "--today",
                 "--ignore=1",
                 "--ignore=2",
-                "--source=cloud",
                 "--",
                 "-urgent",
             ]
@@ -993,7 +989,7 @@ mod tests {
             "messages_search query should be optional"
         );
         let argv = search.argv(&args(json!({ "from": "me" }))).unwrap();
-        assert_eq!(argv, ["messages", "search", "--from=me", "--source=cloud"]);
+        assert_eq!(argv, ["messages", "search", "--from=me"]);
     }
 
     #[test]
@@ -1031,13 +1027,13 @@ mod tests {
             .unwrap()
             .starts_with("cloud (default)"));
         for (given, flag, live) in [
-            (json!({}), "--source=cloud", true),
-            (json!({ "source": null }), "--source=cloud", true),
-            (json!({ "source": "cloud" }), "--source=cloud", true),
-            (json!({ "source": "local" }), "--source=local", false),
+            (json!({}), None, true),
+            (json!({ "source": null }), None, true),
+            (json!({ "source": "cloud" }), Some("--source=cloud"), true),
+            (json!({ "source": "local" }), Some("--source=local"), false),
         ] {
             let given = args(given);
-            assert_eq!(list.argv(&given).unwrap(), ["messages", "list", flag]);
+            assert_eq!(list.argv(&given).unwrap().get(2).map(String::as_str), flag);
             assert_eq!(list.uses_live_names(&given), live);
         }
 

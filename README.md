@@ -57,12 +57,11 @@ tgcli sync
 # List chats
 tgcli chats list
 
-# Search messages locally
+# Search messages on Telegram, no sync needed
 tgcli messages search "hello"
 
-# Search or list on Telegram, no sync needed
-tgcli messages search "hello" --source cloud
-tgcli messages list --chat @alice --source cloud
+# Search the local database instead, offline
+tgcli messages search "hello" --source local
 
 # Send a message
 tgcli send --to @alice --message "Hello!"
@@ -81,10 +80,10 @@ tgcli logs in through a shared, built-in Telegram app. For anything long running
 |---|---|---|
 | Reads | the local database | Telegram, live |
 | Needs | an earlier `sync` or cloud read | a login and a connection |
-| Default for | the CLI | the MCP server |
+| Default | no | yes, for the CLI and the MCP server |
 
 - A cloud read never falls back to local data: if Telegram cannot be reached, it is an error.
-- All filters apply in both modes. `--global` (search) and `--fetch` (export) are the same as `--source cloud`.
+- All filters apply in both modes. `--global` (search) and `--fetch` (export) are older names for `--source cloud`.
 - Cloud results are cached in the store directory's database, for later local reads. Each database belongs to one Telegram account; results of another account are not cached in it.
 - A cloud read makes about 100 requests at most, plus those its `--limit` needs (`export` has no such cap). If it stops there, or Telegram refuses a chat, it prints a note, and JSON output has `"complete": false` and `notes` for lists and searches. Give a chat, a text query or dates to narrow it.
 - Text search in the cloud uses Telegram's own matching, not FTS5 syntax.
