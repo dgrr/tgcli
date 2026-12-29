@@ -87,7 +87,7 @@ tgcli logs in through a shared, built-in Telegram app. For anything long running
 - Cloud results are cached in the store directory's database, for later local reads. Each database belongs to one Telegram account; results of another account are not cached in it.
 - A cloud read makes about 100 requests at most, plus those its `--limit` needs (`export` has no such cap). If it stops there, or Telegram refuses a chat, it prints a note, and JSON output has `"complete": false` and `notes` for lists and searches. Give a chat, a text query or dates to narrow it.
 - Text search in the cloud uses Telegram's own matching, not FTS5 syntax.
-- `--type` takes `photo`, `video`, `audio`, `document`, `sticker`, `contact`, `poll`, `geo`, `geolive`, `venue`, `dice`, `webpage`, or `media` for any of them. Plain `sync` only records `media`.
+- `--media-type` takes `photo`, `video`, `audio`, `document`, `sticker`, `contact`, `poll`, `geo`, `geolive`, `venue`, `dice`, `webpage`, or `media` for any of them. Plain `sync` only records `media`.
 
 ## Bots and Inline Buttons
 

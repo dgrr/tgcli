@@ -73,7 +73,7 @@ pub enum MessagesCommand {
     ///
     /// Covers bulk reads across all chats, such as every message the user sent across all chats (use --from me, with or without a query).
     Search {
-        /// Search query (optional when using filters such as --from, --chat, --type or dates)
+        /// Search query (optional when using filters such as --from, --chat, --media-type or dates)
         query: Option<String>,
         /// Chat ID filter; also takes @username or exact name
         #[arg(long)]

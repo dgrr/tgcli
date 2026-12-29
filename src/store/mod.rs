@@ -142,7 +142,7 @@ impl SearchMessagesParams {
     }
 }
 
-/// `--type` value that matches any media. Plain `sync` stores it because it
+/// `--media-type` value that matches any media. Plain `sync` stores it because it
 /// does not record the exact type.
 pub const ANY_MEDIA: &str = "media";
 
